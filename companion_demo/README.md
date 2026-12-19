@@ -253,7 +253,7 @@ python -m companion --mock --no-browser                                # 当前 
 | `companion/a2a.py`、`companion/demo_agent.py` | A2A 协议助手 / 出站脱敏 / 注入检测 / 演示 Research Agent |
 | `companion/chief*.py`、`companion/dashboard.py`、`companion/call_asr.py` | 幕僚服务：状态与人格、对话与记忆、任务与审批、A2A 与审计、执行器、双工会话与流式输入、工作台数据模型、本机 SenseVoice 转写 |
 | `web/chief.html` / `web/chief.css` / `web/chief.js` / `web/chief-debug.js` | 单页幕僚开发者控制台（含实时双工、自定义人格编辑器与「后台调试台」页签模块） |
-| `tests/test_api_fastapi.py` 及既有测试模块 | 新增 FastAPI 接入层契约测试 8 条；连同既有测试共 **149 个测试** |
+| `tests/test_api_fastapi.py` 及既有测试模块 | 新增 FastAPI 接入层契约测试 8 条；连同既有测试共 **181 个测试** |
 | `docs/CHIEF_DEMO.md`、`docs/N1X.md`、`docs/Dashboard.md`、`docs/Adaptation.md` | 幕僚详细配置、N1X 联调、工作台 API/音视频协议、实时通话记忆与人格演化说明 |
 | `docs/CLIENT_API.md` | 外部用户级客户端接入契约：基础约定、CORS、接口清单、双工流式输入/输出、示例与边界 |
 
@@ -267,7 +267,7 @@ cd companion_demo
 python -m unittest discover -s tests -q
 ```
 
-覆盖：远程 Realtime chat WebSocket 协议（本地假服务）、远程/本地 Embedding 契约与 Key 隔离、A2A 8 状态映射与 Card 校验、标准人格协议校验/自定义人格 CRUD/热加载/试聘隔离、本地/外部任务全流程、审批拒绝/批准/Grant 复用、金丝雀脱敏、外部提示注入隔离、未知状态失败关闭、审计链篡改检测、audio/video 双工会话/输入开关/流式 PCM 与 JPEG 输入/事件 SSE/关闭生命周期与假 WebSocket 双工协议（含发送背压不误杀、大输出帧跨 0.5s 到达不丢帧边界/不误判关闭、发送失败自动重连、到点自动续接与关闭两种语义、视频帧必随音频发送/静音承载/视频依赖音频校验）；**FastAPI 接入层契约测试**覆盖健康/契约/人格 Schema、工作台入职与记忆 CRUD、对话 JSON 与 SSE 事件序列、错误体与 400/409 语义、任务生命周期、双工会话生命周期、演示 A2A、旧版 `/api/*` 与 `/chief` 静态页、CORS/Request-ID、OpenAPI。当前全量共 **149 个测试**（系统 Python 缺 FastAPI 时 8 条自动跳过）。
+覆盖：远程 Realtime chat WebSocket 协议（本地假服务）、远程/本地 Embedding 契约与 Key 隔离、A2A 8 状态映射与 Card 校验、标准人格协议校验/自定义人格 CRUD/热加载/试聘隔离、本地/外部任务全流程、审批拒绝/批准/Grant 复用、金丝雀脱敏、外部提示注入隔离、未知状态失败关闭、审计链篡改检测、audio/video 双工会话/输入开关/流式 PCM 与 JPEG 输入/事件 SSE/关闭生命周期与假 WebSocket 双工协议（含发送背压不误杀、大输出帧跨 0.5s 到达不丢帧边界/不误判关闭、发送失败自动重连、到点自动续接与关闭两种语义、视频帧必随音频发送/静音承载/视频依赖音频校验）；**FastAPI 接入层契约测试**覆盖健康/契约/人格 Schema、工作台入职与记忆 CRUD、对话 JSON 与 SSE 事件序列、错误体与 400/409 语义、任务生命周期、双工会话生命周期、演示 A2A、旧版 `/api/*` 与 `/chief` 静态页、CORS/Request-ID、OpenAPI。当前全量共 **181 个测试**（系统 Python 缺 FastAPI 时 8 条自动跳过）。
 
 ---
 
