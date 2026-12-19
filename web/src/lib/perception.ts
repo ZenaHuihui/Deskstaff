@@ -1,3 +1,5 @@
+import { LiveUplink, type Block, type VisionSource } from './liveUplink'
+import { composeVision, type Picture } from './liveVision'
 import { api } from './api'
 import { SpeechBoundary, Utterance, withFacts } from './speech'
 import { encodeIma, decodeIma } from './ima'
@@ -31,7 +33,12 @@ class PerceptionManager {
   private ws: WebSocket | null = null
   private utterance = new Utterance()
   private captureGeneration = ''
-  private delivery = Promise.resolve()
+  private uplink = new LiveUplink()
+  private pump = 0
+  private voiced = false
+  private waitingForInput = true
+  private composite: HTMLCanvasElement | null = null
+  private lastImageAt = -Infinity
   private warned = false
   private sentProfile = ''
   private boundary = new SpeechBoundary()
@@ -39,7 +46,6 @@ class PerceptionManager {
   private samples = new Int16Array(16000)
   private compressed = false
   private filled = 0
-  private pending = 0
   private spokenId = ''
   private playAt = 0
   private extra = ''
@@ -93,6 +99,7 @@ class PerceptionManager {
         useSessionStore.setState({lastInference:'向量已同步，等待生成'})
         this.compressed = e.codec === 'ima4'
         store.setWsConnected(true)
+        this.pump = window.setInterval(()=>this.drain(socket),80)
         pet.setState('listening')
         const traits = useAppStore.getState().hiredPersona?.traits
         if (traits && Object.entries(toPersonality(traits)).some(([key, value]) => e.personality?.[key] !== value)) {
@@ -112,7 +119,9 @@ class PerceptionManager {
         useAppStore.getState().pushToast({message:'通话已同步人格 v' + e.revision})
       }
       if (e.event !== 'ack') return
-      this.pending = Math.max(0, this.pending - 1)
+      const receipt = this.uplink.ack(performance.now())
+      if (receipt?.source) this.confirmPicture(receipt.source,receipt.bytes)
+      this.drain(socket)
       if (!this.awaitingProfiles.length && e.revision === this.styleRevision && e.revision_steps > 0) {
         useSessionStore.setState({lastInference:'向量 v' + e.revision + ' · 已注入 ' + e.revision_steps + ' 次'})
       }
@@ -140,6 +149,7 @@ class PerceptionManager {
         this.playAt += audio.duration
       }
       if (e.end) {
+        this.waitingForInput = true
         this.spokenId = ''
         pet.setState('listening')
       }
@@ -159,7 +169,10 @@ class PerceptionManager {
 
   supplement(text: string, screenshot = false) {
     if (usePerceptionStore.getState().pausedAll || !usePerceptionStore.getState().wsConnected || this.extra || text.length > 512) return false
-    if (screenshot) this.screenshotUrl = usePerceptionStore.getState().screen.previewUrl || ''
+    if (screenshot) {
+      this.screenshotUrl = this.picture(true,false,true)?.url || ''
+      if (!this.screenshotUrl) return false
+    }
     this.extra = text
     return true
   }
@@ -195,41 +208,89 @@ class PerceptionManager {
     return {facts: result.hits?.map(hit => hit.content) || [], transcript: result.transcript || ''}
   }
 
-  private enqueue(socket: WebSocket, payload: Record<string,unknown>, text: string, phrase: string) {
+  private enqueue(socket: WebSocket, audio: Record<string,unknown>, text: string, phrase: string, voiced: boolean, release: boolean) {
     const generation = useAppStore.getState().profile?.generation
     const lookups: Promise<{facts:string[], transcript:string}>[] = []
     if (text) lookups.push(this.enrich(socket, 'supplement', text))
     if (phrase) lookups.push(this.enrich(socket, 'voice', phrase))
-    this.pending++
-    // Preserve WS block order. A slow ASR or embedding service cannot hold
-    // audio indefinitely. Never apply late facts to the next utterance.
-    this.delivery = this.delivery.then(async () => {
-      let facts: string[] = []
-      let transcript = ''
-      if (lookups.length) {
-        let timer = 0
-        const timeout = new Promise<null>(resolve => { timer = window.setTimeout(() => resolve(null), publicN1x ? 3200 : 1400) })
-        const result = await Promise.race([Promise.all(lookups), timeout])
-        window.clearTimeout(timer)
-        if (result && generation === useAppStore.getState().profile?.generation) {
-          facts = [...new Set(result.flatMap(item => item.facts))]
-          transcript = result.find(item => item.transcript)?.transcript || ''
-        }
-      }
-      if (socket !== this.ws || socket.readyState !== WebSocket.OPEN) return
-      if (usePerceptionStore.getState().pausedAll) {
-        this.pending--
-        return
-      }
-      const extra = withFacts(text, facts, transcript)
-      socket.send(JSON.stringify({...payload,text:extra}))
-      if (extra !== text) useAppStore.getState().pushToast({message:'本轮已附带长期记忆'})
-    }).catch(() => {
-      if (this.ws === socket) {
-        this.pending = Math.max(0, this.pending - 1)
-        useAppStore.getState().pushToast({message:'本段音频发送失败',variant:'warn'})
-      }
+    const now = performance.now()
+    const block: Block = {
+      audio, text, generation, screenshot:this.screenshotUrl, speech:voiced,
+      final:release || !!text, ready:!lookups.length,
+      deadline:now + (this.uplink.constrained(now, socket.bufferedAmount) ? 400 : publicN1x ? 1350 : 1000),
+    }
+    if (!this.uplink.add(block)) {
+      usePerceptionStore.getState().patchMic({lastError:'网络持续拥塞，部分语音未送达，请重复上一句'})
+    }
+    // Run ASR and retrieval in parallel with the previous push. A late
+    // result can still update memory, but never becomes a later turn's text.
+    if (lookups.length) void Promise.all(lookups).then(result => {
+      if (socket !== this.ws || performance.now() > block.deadline) return
+      block.facts = [...new Set(result.flatMap(item=>item.facts))]
+      block.transcript = result.find(item=>item.transcript)?.transcript
+    }).catch(()=>{}).finally(()=>{
+      block.ready = true
+      this.drain(socket)
     })
+    this.drain(socket)
+  }
+
+  private drain(socket: WebSocket) {
+    if (this.ws !== socket || socket.readyState !== WebSocket.OPEN) return
+    const s = usePerceptionStore.getState()
+    if (s.pausedAll) return
+    const now = performance.now()
+    if (this.uplink.stalled(now)) {
+      const message = '实时连接已超过 10 秒没有响应，请重新开启语音'
+      s.patchMic({lastError:message})
+      useAppStore.getState().pushToast({message,variant:'warn'})
+      this.disableMic()
+      return
+    }
+    const block = this.uplink.next(now,socket.bufferedAmount)
+    if (!block) return
+    const constrained = this.uplink.constrained(now,socket.bufferedAmount)
+    const due = now - this.lastImageAt >= Math.max(s.intervalMs - 90, constrained ? 2300 : 0)
+    let picture: Picture | undefined
+    if (block.screenshot) picture = {source:'screen',url:block.screenshot}
+    else if (due || block.final || (block.speech && !constrained)) picture = this.picture(true,constrained)
+    const facts = block.generation === useAppStore.getState().profile?.generation ? block.facts || [] : []
+    const text = withFacts(block.text,facts,block.transcript)
+    const jpeg = picture?.url.split(',')[1]
+    const data = JSON.stringify({...block.audio,text,jpeg})
+    try { socket.send(data) } catch {
+      s.patchMic({lastError:'本段音频发送失败'})
+      this.disableMic()
+      return
+    }
+    if (picture) this.lastImageAt = now
+    this.uplink.track({sent:now, source:picture?.source, bytes:jpeg?.length || 0})
+    s.patchMic({chunksSent:s.mic.chunksSent+1,framesSent:s.mic.framesSent+1,
+      bytesSent:s.mic.bytesSent+data.length,lastSentAt:formatTime()})
+    if (text !== block.text) useAppStore.getState().pushToast({message:'本轮已附带长期记忆'})
+  }
+
+  picture(live = false, constrained = false, screenOnly = false): Picture | undefined {
+    const s = usePerceptionStore.getState()
+    if (s.pausedAll || (!s.camera.active && !s.screen.active)) return
+    this.composite ??= document.createElement('canvas')
+    try {
+      return composeVision(this.composite, s.camera.active && !screenOnly ? this.cameraVideo : null,
+        s.screen.active ? this.screenVideo : null, live, constrained)
+    } catch {
+      return
+    }
+  }
+
+  confirmPicture(source: VisionSource, bytes: number) {
+    const s = usePerceptionStore.getState()
+    if (s.pausedAll) return
+    const lastSentAt = formatTime()
+    const size = Math.round(bytes * .75)
+    if (source !== 'screen' && s.camera.active) s.patchCamera({lastSentAt,
+      framesSent:s.camera.framesSent+1, bytesSent:s.camera.bytesSent+size})
+    if (source !== 'camera' && s.screen.active) s.patchScreen({lastSentAt,
+      framesSent:s.screen.framesSent+1, bytesSent:s.screen.bytesSent+size})
   }
 
   private feed(pcm: Int16Array) {
@@ -242,7 +303,6 @@ class PerceptionManager {
       return 0
     }
     if (this.ws.readyState !== WebSocket.OPEN) return 0
-    let sent = 0
     for (let pos = 0; pos < pcm.length;) {
       const count = Math.min(320 - this.filled % 320, pcm.length - pos)
       this.samples.set(pcm.subarray(pos, pos+count), this.filled)
@@ -251,6 +311,7 @@ class PerceptionManager {
       if (this.filled % 320) continue
       const frame = this.samples.subarray(this.filled - 320, this.filled)
       this.boundary.observe(frame)
+      this.voiced ||= this.boundary.speaking
       const profile = useAppStore.getState().profile
       if (this.captureGeneration !== (profile?.generation || '')) {
         this.utterance = new Utterance()
@@ -259,24 +320,21 @@ class PerceptionManager {
       if (profile?.call_memory || profile?.learning) this.utterance.observe(frame, this.boundary.speaking)
       const release = this.utterance.full || this.boundary.endOfPhrase(this.filled)
       const phrase = release ? this.utterance.take(publicN1x) : ''
-      if (this.filled < 16000 && !release && !(this.extra && this.pending < 2)) continue
+      if (this.filled < 16000 && !release && !this.extra) continue
       this.samples.fill(0, this.filled)
       this.filled = 0
-      if (this.pending >= (phrase || this.extra ? 5 : 3) || this.ws.bufferedAmount > 300000) {
-        if (phrase) void this.enrich(this.ws, 'voice', phrase)
-        s.patchMic({lastError:'推理积压，已跳过一段声音'})
-        continue
-      }
-      const raw = this.compressed ? encodeIma(this.samples) : new Uint8Array(this.samples.buffer)
-      const image = this.screenshotUrl || (s.screen.active && s.screen.previewUrl) || (s.camera.active && s.camera.previewUrl)
-      const payload = {op:'push', [this.compressed ? 'adpcm' : 'pcm']:btoa(String.fromCharCode(...raw)),
-        user_speaking: !this.extra && this.boundary.speaking,
-        jpeg:image ? image.split(',')[1] : undefined}
-      this.enqueue(this.ws, payload, this.extra, phrase)
+      const silent = this.compressed && !this.voiced && this.samples.every(x=>Math.abs(x)<40)
+      const audio = silent ? {silence:true} : {[this.compressed ? 'adpcm' : 'pcm']:
+        btoa(String.fromCharCode(...(this.compressed ? encodeIma(this.samples) : new Uint8Array(this.samples.buffer))))}
+      // The worker's user_speaking flag holds its listen branch open.
+      // Keep it listening on idle video so a greeting cannot swallow the first question.
+      if (this.voiced || release || this.extra) this.waitingForInput = false
+      const payload = {op:'push', ...audio, user_speaking:!this.extra && (this.waitingForInput || this.boundary.speaking)}
+      if (!this.ws) return
+      this.enqueue(this.ws, payload, this.extra, phrase, this.voiced, release)
+      this.voiced = false
       this.extra = this.screenshotUrl = ''
-      sent += JSON.stringify(payload).length
     }
-    return sent
   }
 
   async screenshot() {
@@ -378,31 +436,17 @@ class PerceptionManager {
     const store = usePerceptionStore.getState()
     if (store.pausedAll) return
 
-    const timeLabel = formatTime()
-
     if (store.camera.active && this.cameraVideo) {
       const frame = this.grabJpeg(this.cameraVideo, 'camera', 640, 0.65)
       if (frame) {
-        const bytes = frame.base64.length
-        store.patchCamera({
-          framesSent: store.camera.framesSent + 1,
-          bytesSent: store.camera.bytesSent + bytes,
-          lastSentAt: timeLabel,
-          previewUrl: frame.dataUrl,
-        })
+        store.patchCamera({ previewUrl:frame.dataUrl })
       }
     }
 
     if (store.screen.active && this.screenVideo) {
       const frame = this.grabJpeg(this.screenVideo, 'screen', 1280, 0.6)
       if (frame) {
-        const bytes = frame.base64.length
-        store.patchScreen({
-          framesSent: store.screen.framesSent + 1,
-          bytesSent: store.screen.bytesSent + bytes,
-          lastSentAt: timeLabel,
-          previewUrl: frame.dataUrl,
-        })
+        store.patchScreen({ previewUrl:frame.dataUrl })
       }
     }
   }
@@ -421,9 +465,11 @@ class PerceptionManager {
       })
       this.cameraStream = stream
       this.cameraVideo = this.ensureHiddenVideo(stream)
+      this.cameraVideo.onloadeddata = () => this.captureFrameTick()
+      this.lastImageAt = -Infinity
       stream.getVideoTracks()[0]?.addEventListener('ended', () => this.disableCamera())
 
-      store.patchCamera({ permission: 'granted', active: true, lastError: null })
+      store.patchCamera({ permission: 'granted', active: true, lastError: null, framesSent:0, bytesSent:0, lastSentAt:null })
       this.ensureWs()
       this.startTicker()
       return true
@@ -441,6 +487,7 @@ class PerceptionManager {
   disableCamera() {
     this.cameraStream?.getTracks().forEach((t) => t.stop())
     this.cameraStream = null
+    this.lastImageAt = -Infinity
     this.cameraVideo = null
     usePerceptionStore.getState().patchCamera({ active: false, previewUrl: null })
     this.stopTickerIfIdle()
@@ -461,9 +508,11 @@ class PerceptionManager {
       })
       this.screenStream = stream
       this.screenVideo = this.ensureHiddenVideo(stream)
+      this.screenVideo.onloadeddata = () => this.captureFrameTick()
+      this.lastImageAt = -Infinity
       stream.getVideoTracks()[0]?.addEventListener('ended', () => this.disableScreen())
 
-      store.patchScreen({ permission: 'granted', active: true, lastError: null })
+      store.patchScreen({ permission: 'granted', active: true, lastError: null, framesSent:0, bytesSent:0, lastSentAt:null })
       this.ensureWs()
       this.startTicker()
       return true
@@ -481,6 +530,7 @@ class PerceptionManager {
   disableScreen() {
     this.screenStream?.getTracks().forEach((t) => t.stop())
     this.screenStream = null
+    this.lastImageAt = -Infinity
     this.screenVideo = null
     usePerceptionStore.getState().patchScreen({ active: false, previewUrl: null })
     this.stopTickerIfIdle()
@@ -542,18 +592,12 @@ class PerceptionManager {
         }
         const rms = Math.min(1, Math.sqrt(sumSq / floatData.length) * 3.2)
 
-        const sentLen = this.feed(pcm16)
+        this.feed(pcm16)
 
         const now = performance.now()
-        if (sentLen || now - lastUiEmit > 90) {
+        if (now - lastUiEmit > 90) {
           lastUiEmit = now
-          s.patchMic({
-            level: rms,
-            chunksSent: s.mic.chunksSent + Number(sentLen > 0),
-            framesSent: s.mic.framesSent + Number(sentLen > 0),
-            bytesSent: s.mic.bytesSent + sentLen,
-            lastSentAt: formatTime(),
-          })
+          s.patchMic({level:rms})
         }
       }
 
@@ -581,6 +625,10 @@ class PerceptionManager {
   }
 
   clearAudioBuffer() {
+    this.uplink.discardWaiting()
+    this.voiced = false
+    this.extra = this.screenshotUrl = ''
+    this.lastImageAt = -Infinity
     this.utterance = new Utterance()
     this.boundary = new SpeechBoundary()
     this.filled = 0
@@ -622,7 +670,11 @@ class PerceptionManager {
     if (s.mic.active) return
     const socket = this.ws
     this.ws = null
-    this.delivery = Promise.resolve()
+    window.clearInterval(this.pump)
+    this.uplink = new LiveUplink()
+    this.waitingForInput = true
+    this.lastImageAt = -Infinity
+    this.voiced = false
     this.sentProfile = ''
     this.warned = false
     this.utterance = new Utterance()
@@ -631,7 +683,7 @@ class PerceptionManager {
     this.compressed = false
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({op:'cancel'}))
     socket?.close()
-    this.filled = this.pending = this.playAt = this.styleRevision = 0
+    this.filled = this.playAt = this.styleRevision = 0
     this.awaitingProfiles = []
     this.lastConfirmed = -1
     if (socket) useSessionStore.setState({lastInference:''})

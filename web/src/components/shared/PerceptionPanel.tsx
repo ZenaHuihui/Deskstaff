@@ -97,7 +97,7 @@ export function PerceptionPanel() {
     {
       key: 'camera' as const,
       title: '摄像头',
-      desc: `每秒 ${(1000 / intervalMs).toFixed(intervalMs === 1000 ? 0 : 1)} 帧 · 640px JPEG`,
+      desc: `预览每秒 ${(1000 / intervalMs).toFixed(intervalMs === 1000 ? 0 : 1)} 帧 · 640px JPEG`,
       icon: Camera,
       data: camera,
       enable: () => perceptionManager.enableCamera(),
@@ -106,7 +106,7 @@ export function PerceptionPanel() {
     {
       key: 'screen' as const,
       title: '桌面截图',
-      desc: `每秒 ${(1000 / intervalMs).toFixed(intervalMs === 1000 ? 0 : 1)} 帧 · 1280px JPEG`,
+      desc: `预览每秒 ${(1000 / intervalMs).toFixed(intervalMs === 1000 ? 0 : 1)} 帧 · 1280px JPEG`,
       icon: Monitor,
       data: screen,
       enable: () => perceptionManager.enableScreen(),
@@ -301,7 +301,7 @@ export function PerceptionPanel() {
               )}
             >
               {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
-              {wsConnected ? 'WS 已连后端' : 'WS 待连接（本地预览计数）'}
+              {wsConnected ? 'WS 已连后端' : '通话未开启 · 画面随消息发送'}
             </span>
 
             {anyBrowserActive && (
@@ -330,7 +330,7 @@ export function PerceptionPanel() {
           <div className="divide-y divide-border">
             {browserChannels.map((ch) => {
               const Icon = ch.icon
-              const badge = browserStatusBadge(ch.data)
+              const badge = ch.data.active && !wsConnected ? {text:'本地预览',cls:'text-text-2'} : browserStatusBadge(ch.data)
               return (
                 <div
                   key={ch.key}
@@ -367,7 +367,7 @@ export function PerceptionPanel() {
                         {ch.desc}
                         {ch.data.framesSent > 0 && (
                           <>
-                            {' · '}已发 {ch.data.framesSent} {ch.key === 'mic' ? '块' : '帧'}（{formatKb(ch.data.bytesSent)}）
+                            {' · '}{ch.key === 'mic' ? '已发' : '模型已处理'} {ch.data.framesSent} {ch.key === 'mic' ? '块' : '帧'}{ch.key === 'mic' && '（' + formatKb(ch.data.bytesSent) + '）'}
                           </>
                         )}
                       </div>

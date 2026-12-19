@@ -19,7 +19,7 @@ export type PetState =
   | 'alert'
   | 'sleep'
 
-export type SourceKind = 'memory' | 'screen' | 'calendar' | 'cloud' | 'local'
+export type SourceKind = 'memory' | 'camera' | 'both' | 'screen' | 'calendar' | 'cloud' | 'local'
 
 export type MemoryLayer = 'semantic' | 'episodic' | 'persona'
 

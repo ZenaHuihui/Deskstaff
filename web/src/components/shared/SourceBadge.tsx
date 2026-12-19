@@ -1,9 +1,11 @@
-import { Brain, Calendar, Cloud, Cpu, Monitor } from 'lucide-react'
+import { Brain, Camera, Calendar, Cloud, Cpu, Monitor } from 'lucide-react'
 import type { SourceKind } from '../../types'
 import { cn } from '../../lib/utils'
 
 const META: Record<SourceKind, { label: string; icon: typeof Brain; tone: string }> = {
   memory: { label: '记忆', icon: Brain, tone: 'text-accent bg-accent-soft border-accent/25' },
+  camera: { label: '摄像头', icon: Camera, tone: 'text-accent bg-accent-soft border-accent/25' },
+  both: { label: '屏幕和摄像头', icon: Camera, tone: 'text-accent bg-accent-soft border-accent/25' },
   screen: { label: '屏幕', icon: Monitor, tone: 'text-[#a5b4fc] bg-primary-soft border-primary/30' },
   calendar: { label: '日程', icon: Calendar, tone: 'text-text-2 bg-white/[0.05] border-border' },
   cloud: { label: '云端', icon: Cloud, tone: 'text-warn bg-warn-soft border-warn/35' },

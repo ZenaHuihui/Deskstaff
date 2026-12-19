@@ -168,12 +168,16 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       app.pushToast({message:'请等待当前回复完成',variant:'warn'})
       return
     }
-    const image = opts?.forceTool || capture.pausedAll ? undefined :
-      (capture.screen.active && capture.screen.previewUrl) || (capture.camera.active && capture.camera.previewUrl) || undefined
+    const picture = opts?.forceTool ? undefined : perceptionManager.picture(false,false,opts?.source === 'screen')
+    const image = picture?.url
+    if (!image && !opts?.forceTool && !capture.pausedAll && (capture.camera.active || capture.screen.active)) {
+      app.pushToast({message:'画面尚未就绪，请等预览出现后重试',variant:'warn'})
+      return
+    }
     const controller = new AbortController()
     current = controller
-    get().appendMessage({role:'user', content:text, source:image ? 'screen' : undefined})
-    const id = get().appendMessage({role:'assistant',content:'',source:image ? 'screen' : 'local',where:'local'})
+    get().appendMessage({role:'user', content:text, source:picture?.source})
+    const id = get().appendMessage({role:'assistant',content:'',source:picture?.source || 'local',where:'local'})
     set({streaming:true,streamingMsgId:id,interrupted:false,lastInference:''})
     pet.setState('thinking')
     let first = 0
@@ -188,6 +192,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
         get().appendDelta(id, chunk)
       }, opts?.forceTool, image, app.profile?.generation)
       if (current !== controller) return
+      if (picture && result.inference) perceptionManager.confirmPicture(picture.source,picture.url.length)
       if (result.profile && result.profile.generation === useAppStore.getState().profile?.generation)
         app.acceptProfile(result.profile)
       const info = result.inference

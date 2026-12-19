@@ -85,6 +85,24 @@ function ToolMessageCard({ msg }: { msg: ChatMessage }) {
   )
 }
 
+function ActiveVision() {
+  const {camera,screen,pausedAll,mic,wsConnected} = usePerceptionStore()
+  if (pausedAll || (!camera.active && !screen.active)) return null
+  return <div className="mb-2 flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface px-3 py-2 text-xs text-text-2">
+    {([['屏幕',screen],['摄像头',camera]] as const).map(([name,channel]) => channel.active &&
+      <div className="flex items-center gap-2" key={name}>
+        {channel.previewUrl && <img className="h-12 w-16 rounded bg-bg object-contain" alt={name+'预览'} src={channel.previewUrl}/>}
+        <div><div className="font-medium text-text-1">{name}</div>
+          {channel.framesSent ? '模型已处理 '+channel.framesSent+' 帧' : channel.previewUrl ? '本地预览' : '等待画面'}
+        </div>
+      </div>)}
+    <div className="ml-auto text-[11px]">
+      {camera.active && screen.active && <div>上方屏幕 · 下方摄像头</div>}
+      {mic.active ? (wsConnected ? '通话按帧发送' : '等待通话连接') : '随消息发送 · 开麦后连续发送'}
+    </div>
+  </div>
+}
+
 export function ConversationPage() {
   const messages = useSessionStore((s) => s.messages)
   const streaming = useSessionStore((s) => s.streaming)
@@ -213,6 +231,7 @@ export function ConversationPage() {
           {(profile.learning || profile.call_memory) && ' · 语音由后端转写，不保存录音'} · 管理
         </button>
       )}
+      <ActiveVision />
       {/* Composer */}
       <div className="card shrink-0 p-2.5 transition-colors focus-within:border-primary/60">
         <div className="flex items-end gap-2">
@@ -278,7 +297,11 @@ export function ConversationPage() {
                 label: cameraActive ? '关闭摄像头' : '摄像头',
                 icon: Camera,
                 active: cameraActive,
-                onClick: async () => cameraActive ? perceptionManager.disableCamera() : perceptionManager.enableCamera(),
+                onClick: async () => {
+                  if (cameraActive) perceptionManager.disableCamera()
+                  else if (!await perceptionManager.enableCamera())
+                    pushToast({message:usePerceptionStore.getState().camera.lastError || '无法打开摄像头',variant:'warn'})
+                },
               },
               {
                 label: micActive ? (connected ? '结束语音' : '连接中') : '语音',
