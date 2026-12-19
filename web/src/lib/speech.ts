@@ -1,3 +1,5 @@
+import { encodeIma } from './ima.ts'
+
 // Track 20 ms windows so the last part of a sentence can be sent before a
 // one-second audio block fills. Short pauses inside words keep the turn open.
 export class SpeechBoundary {
@@ -50,8 +52,10 @@ export class Utterance {
 
   get full() { return this.length === this.data.length }
 
-  take() {
-    const audio = this.active ? new Uint8Array(this.data.buffer, 0, this.length * 2) : null
+  take(compress = false) {
+    const audio = !this.active ? null : compress
+      ? encodeIma(this.data.subarray(0, this.length))
+      : new Uint8Array(this.data.buffer, 0, this.length * 2)
     let raw = ''
     if (audio) {
       for (let i=0; i<audio.length; i+=8192) raw += String.fromCharCode(...audio.subarray(i, i+8192))

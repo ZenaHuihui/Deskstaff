@@ -128,3 +128,11 @@ class AdaptationTests(unittest.TestCase):
                             preferences={"callName": "测试"})["profile"]
         self.assertFalse(profile["learning"] or profile["call_memory"])
         self.assertNotEqual(profile["generation"], self.gen)
+
+    def test_voice_codec_and_bounds(self):
+        with patch("companion.dashboard.transcribe", return_value="请记住，我叫小树。") as asr:
+            self.assertTrue(self.event(1, "voice", pcm="test", codec="ima4")["saved"])
+            asr.assert_called_once_with("test", "ima4")
+        for codec, n in (("bad", 900), ("ima4", 799), ("ima4", 192001)):
+            with self.assertRaises(ValueError):
+                transcribe(base64.b64encode(bytes(n)).decode(), codec)

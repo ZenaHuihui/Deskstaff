@@ -24,7 +24,7 @@ export async function streamChat(
   message: string, traits: PersonaTraitsVector, signal: AbortSignal,
   delta: (text: string) => void, task = false, image?: string, generation?: string,
 ): Promise<Completion> {
-  const response = await fetch('/api/chief/chat/stream', {
+  const response = await fetch((import.meta.env?.BASE_URL || '/') + 'api/chief/chat/stream', {
     method: 'POST', headers: {'Content-Type':'application/json'}, signal,
     body: JSON.stringify({message, interaction:generation ? {generation, event_id:crypto.randomUUID()} : undefined,
       personality: toPersonality(traits), force_channel: task ? 'task' : 'chat', image}),

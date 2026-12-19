@@ -178,7 +178,7 @@ export function PersonalityPage() {
           </div>
           <p className="text-[12px] leading-5 text-text-2">
             对话中的偏好和重复操作会调整五维向量。手动保存会重设基准，滑杆旁显示相对基准的变化，每维最多自动偏移 15 分。
-            通话中任一开关开启时，Mac 会在本地转写你的声音，不保存录音。记忆可在记忆页管理。
+            通话中任一开关开启时，工作台后端会转写你的声音，不保存录音。记忆可在记忆页管理。
           </p>
           {profile.changes.length === 0 && <p className="text-[12px] text-text-3">尚无自动调整记录</p>}
           {profile.changes.map((change, i) => (

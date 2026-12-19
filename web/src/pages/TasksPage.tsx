@@ -163,6 +163,7 @@ export function TasksPage() {
                       <span>{task.managed ? (task.planner === 'fallback' ? '规则规划' : '模型任务') : '手动任务'}</span>
                       <span>{task.updatedAt.replace('T',' ').slice(5,16)}</span>
                       {task.managed ? (
+                        import.meta.env.VITE_PUBLIC_N1X === '1' ? <span>后台任务</span> :
                         <a href={import.meta.env.VITE_CHIEF_URL} target="_blank" rel="noreferrer" className="text-primary">
                           控制台
                         </a>

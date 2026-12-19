@@ -105,3 +105,14 @@ test('only include the current transcript when grounding a spoken question', () 
   assert(withFacts('用户补充的问题', ['我早上喝豆浆'], spoken).endsWith('用户补充的问题'))
   assert.equal(withFacts('', ['我早上喝豆浆'], '问'.repeat(512)), '')
 })
+
+test('public speech packets are independent 4-bit IMA blocks with one quarter the PCM bytes', () => {
+  const samples = new Int16Array(320).fill(2100)
+  const buffer = new Utterance()
+  for (let n = 0; n < 2; n++) {
+    for (let i = 0; i < 50; i++) buffer.observe(samples, true)
+    const packed = Buffer.from(buffer.take(true), 'base64')
+    assert.equal(packed.length, 8000)
+    assert.deepEqual([...packed], [...encodeIma(new Int16Array(16000).fill(2100))])
+  }
+})

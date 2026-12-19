@@ -16,12 +16,13 @@ import type {
 } from '../types'
 import { PERSONA_RESUMES } from '../data/resumes'
 
-const API_BASE = '/api/chief/dashboard'
+const root = import.meta.env.BASE_URL
+const API_BASE = root + 'api/chief/dashboard'
 async function request<T>(path: string, init?: RequestInit, timeoutMs = 45000): Promise<T | null> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const resp = await fetch(path.startsWith('/api/permissions') ? path : API_BASE + path.slice(4), {
+    const resp = await fetch(path.startsWith('/api/permissions') ? root + path.slice(1) : API_BASE + path.slice(4), {
       ...init,
       signal: controller.signal,
       headers: {
@@ -40,7 +41,7 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 45000): 
 
 export const api = {
   async getHealth(): Promise<HealthInfo> {
-    const health = await fetch('/api/chief/health').then(r => r.ok ? r.json() : null).catch(() => null)
+    const health = await fetch(root + 'api/chief/health').then(r => r.ok ? r.json() : null).catch(() => null)
     const live = health?.ok && health.model_provider === 'hackson'
     return {
       ok: !!live, mode: live ? 'live' : 'offline',
@@ -111,7 +112,8 @@ export const api = {
       warning?: string
     }>('/api/interaction', {
       method:'POST', body:JSON.stringify({
-        generation, kind, event_id:crypto.randomUUID(), [kind === 'voice' ? 'pcm' : 'text']:value,
+        generation, kind, event_id:crypto.randomUUID(),
+        ...(kind === 'voice' ? {pcm:value, codec:import.meta.env.VITE_PUBLIC_N1X === '1' ? 'ima4' : 'pcm16'} : {text:value}),
       }),
     }, 22000)
   },
@@ -252,7 +254,7 @@ export const api = {
   },
 
   async consolidate() {
-    const result = await fetch('/api/chief/memory/consolidate', {
+    const result = await fetch(root + 'api/chief/memory/consolidate', {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}',
     })
     const data = await result.json()
@@ -286,7 +288,7 @@ export const api = {
   },
 
   async sendInterviewMessage(persona: Persona, question: string, _key?: keyof Persona['interviewAnswers']) {
-    const res = await fetch('/api/chief/dashboard/interview', {
+    const res = await fetch(root + 'api/chief/dashboard/interview', {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({traits_vector: persona.traits, message: question}),
     })

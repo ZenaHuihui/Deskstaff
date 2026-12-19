@@ -171,7 +171,7 @@ def interact(chief, body):
     text = body.get("text", "")
     if kind == "voice":
         try:
-            text = transcribe(body.get("pcm"))
+            text = transcribe(body.get("pcm"), body.get("codec", "pcm16"))
         except (ImportError, RuntimeError) as exc:
             raise ValueError("本地语音转写不可用，请检查 SenseVoice 安装") from exc
     if not isinstance(text, str) or len(text) > (4000 if kind == "chat" else 512):

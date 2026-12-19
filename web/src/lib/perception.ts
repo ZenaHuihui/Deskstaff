@@ -10,6 +10,8 @@ import { usePetStore } from '../stores/petStore'
 import type { PersonaTraitsVector } from '../types'
 import { toPersonality } from './stream'
 
+const publicN1x = import.meta.env.VITE_PUBLIC_N1X === '1'
+
 // Visual channels preview locally. The microphone owns a single continuous N1X
 // session. Each push contains exactly one second of 16 kHz mono PCM16.
 class PerceptionManager {
@@ -192,7 +194,7 @@ class PerceptionManager {
       let transcript = ''
       if (lookups.length) {
         let timer = 0
-        const timeout = new Promise<null>(resolve => { timer = window.setTimeout(() => resolve(null), 1400) })
+        const timeout = new Promise<null>(resolve => { timer = window.setTimeout(() => resolve(null), publicN1x ? 3200 : 1400) })
         const result = await Promise.race([Promise.all(lookups), timeout])
         window.clearTimeout(timer)
         if (result && generation === useAppStore.getState().profile?.generation) {
@@ -242,7 +244,7 @@ class PerceptionManager {
       }
       if (profile?.call_memory || profile?.learning) this.utterance.observe(frame, this.boundary.speaking)
       const release = this.utterance.full || this.boundary.endOfPhrase(this.filled)
-      const phrase = release ? this.utterance.take() : ''
+      const phrase = release ? this.utterance.take(publicN1x) : ''
       if (this.filled < 16000 && !release && !(this.extra && this.pending < 2)) continue
       this.samples.fill(0, this.filled)
       this.filled = 0
@@ -566,8 +568,8 @@ class PerceptionManager {
 
   disableMic() {
     if (this.ws && usePerceptionStore.getState().wsConnected && !usePerceptionStore.getState().pausedAll) {
-      const tail = this.utterance.take()
-      if (tail.length >= 8600) void this.enrich(this.ws, 'voice', tail)
+      const tail = this.utterance.take(publicN1x)
+      if (tail.length >= (publicN1x ? 2150 : 8600)) void this.enrich(this.ws, 'voice', tail)
     }
     this.audioProcessor?.disconnect()
     this.audioSource?.disconnect()

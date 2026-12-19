@@ -42,10 +42,18 @@ def prewarm():
         print(f"本机转写器未就绪: {exc}")
 
 
-def transcribe(encoded):
+def transcribe(encoded, codec="pcm16"):
+    if codec not in ("pcm16", "ima4"):
+        raise ValueError("不支持的通话音频编码")
     if not isinstance(encoded, str) or len(encoded) > 1_024_000:
         raise ValueError("仅支持不超过 24 秒的 16kHz 单声道 PCM16")
     pcm = base64.b64decode(encoded, validate=True)
+    if codec == "ima4":
+        # Public N1X runs Python 3.10. Local PCM clients need no audioop module.
+        if not 800 <= len(pcm) <= 192000:
+            raise ValueError("压缩语音片段长度无效")
+        import audioop
+        pcm, _ = audioop.adpcm2lin(pcm, 2, None)
     if not 3200 <= len(pcm) <= 768000 or len(pcm) % 2:
         raise ValueError("语音片段长度无效")
     with _LOCK:

@@ -67,7 +67,7 @@ export default function App() {
       })
     }
 
-    const events = new EventSource('/api/chief/stream')
+    const events = new EventSource(import.meta.env.BASE_URL + 'api/chief/stream')
     events.onmessage = ({data}) => {
       const evt = JSON.parse(data)
       if (evt.type?.startsWith('task.')) useTasksStore.getState().hydrate()

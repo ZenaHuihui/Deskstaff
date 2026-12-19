@@ -33,3 +33,17 @@ npm run preview
 ```
 
 预览默认也使用 5173，启动前先结束同端口开发服务。用 ⌘/Ctrl + K 打开命令面板，Esc 可中断当前文字输出或通话。
+
+## 公网子路径
+
+在 `web` 目录中用 `VITE_PUBLIC_N1X=1 npm run build -- --base=/deskstaff/` 生成公网版。此版本面向 N1X 的 Python 3.10 转写服务，麦克风分句使用 IMA 压缩，工作台隐藏本机调试台入口。常规 `npm run dev` 和 `npm run build` 继续使用 PCM16。
+
+将 `dist` 放在相同的 HTTPS 子路径下。该路径及下列转发都需登录保护。过滤非本站 Origin，转发时移除浏览器的 Authorization 和 Cookie。
+
+| 相对子路径 | 目标 |
+| --- | --- |
+| `api/chief/dashboard/*`、`api/chief/health` | Chief 对应接口 |
+| `api/chief/stream`、`api/chief/chat/stream`、`api/chief/memory/consolidate` | Chief 对应接口，关闭 SSE 缓冲 |
+| `ws/perception` | MiniCPM 的 `/ws`，启用 WebSocket 升级 |
+
+反向代理只需对外提供上述工作台能力。保留开发者控制台、系统权限桥和模型端口在内网。公网与本地实例可以用 `--db` 分别指定数据库。单个实例中所有访问者共用同一份长期记忆。

@@ -210,7 +210,7 @@ export function ConversationPage() {
         <button type="button" onClick={() => setRoute('personality')}
           className="mb-2 self-start text-left text-[11px] text-text-3 hover:text-primary">
           通话记忆{profile.call_memory ? '开启' : '关闭'} · 自动演化{profile.learning ? '开启' : '暂停'}
-          {(profile.learning || profile.call_memory) && ' · 语音在本机转写，不保存录音'} · 管理
+          {(profile.learning || profile.call_memory) && ' · 语音由后端转写，不保存录音'} · 管理
         </button>
       )}
       {/* Composer */}
