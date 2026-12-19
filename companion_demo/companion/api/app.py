@@ -25,7 +25,7 @@ from companion.logging_setup import (
 from .common import CORS_HEADERS, CORS_METHODS, allowed_cors_origin
 from .deps import build_services
 from .errors import install_error_handlers
-from .routers import a2a, chat, dashboard, demo_a2a, legacy, memory, meta, personas, realtime, tasks
+from .routers import a2a, chat, dashboard, demo_a2a, legacy, memory, meta, personas, proactive, realtime, tasks
 
 
 def _prewarm_asr() -> None:
@@ -109,6 +109,6 @@ def create_app(config: dict, *, db_path=None, reset: bool = False, port: int | N
             reset_request_id(token)
 
     install_error_handlers(app)
-    for module in (meta, dashboard, chat, memory, tasks, personas, realtime, a2a, demo_a2a, legacy):
+    for module in (meta, dashboard, chat, memory, tasks, personas, realtime, proactive, a2a, demo_a2a, legacy):
         app.include_router(module.router)
     return app

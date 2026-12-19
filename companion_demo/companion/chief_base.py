@@ -231,6 +231,23 @@ CREATE TABLE IF NOT EXISTS chief_realtime_sessions (
     closed_at TEXT,
     transcript TEXT DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS chief_proactive_runs (
+    id TEXT PRIMARY KEY,
+    scenario_id TEXT NOT NULL,
+    checkpoint_id TEXT DEFAULT '',
+    persona_id TEXT DEFAULT '',
+    adapter TEXT DEFAULT '',
+    model TEXT DEFAULT '',
+    status TEXT NOT NULL,
+    passed INTEGER NOT NULL DEFAULT 0,
+    score REAL DEFAULT 0,
+    latency_ms REAL DEFAULT 0,
+    parse_error TEXT DEFAULT '',
+    raw_json TEXT DEFAULT '{}',
+    result_json TEXT DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chief_proactive_runs_created ON chief_proactive_runs(created_at);
 """
 
 

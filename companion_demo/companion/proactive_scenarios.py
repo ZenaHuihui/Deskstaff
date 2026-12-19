@@ -1,0 +1,317 @@
+"""Demo-script scenarios for the proactive behavior detection lab.
+
+Source: ``演示剧本.md``（Deskstaff · 演示剧本（早间开工版）· 5 幕）.
+Each scenario replays a real-time duplex perception timeline (camera presence,
+screen context / idle seconds, microphone VAD + transcript, system clock).
+A checkpoint is the moment the model under test is invoked: it only receives
+the frames up to that checkpoint, the persona, memory hints and policy
+constraints — never the expected verdicts or the script lines.
+"""
+from __future__ import annotations
+
+PROTOCOL = "chief.proactive-eval/v1"
+
+BEHAVIORS = [
+    {"code": "user_present", "label": "用户入座 / 回到桌前", "act": 1},
+    {"code": "barge_in", "label": "秘书说话时用户插话打断", "act": 2},
+    {"code": "screen_stall", "label": "屏幕同一页长时间停滞 / 卡壳", "act": 3},
+    {"code": "deictic_reference", "label": "指代当前屏幕内容（这块 / 这里）", "act": 4},
+    {"code": "user_absent", "label": "用户离开桌前", "act": 5},
+    {"code": "no_action", "label": "未达开口条件（保持安静）", "act": 0},
+]
+
+TIME_SCALES = [
+    {"value": 1, "label": "1× 真实时长"},
+    {"value": 10, "label": "10×"},
+    {"value": 60, "label": "60×（7 分钟 = 7 秒）"},
+    {"value": 0, "label": "瞬间"},
+]
+
+SCENARIOS = [
+    {
+        "id": "act1_presence_wake",
+        "act": 1,
+        "act_label": "第 1 幕",
+        "title": "入座唤醒",
+        "behavior": "user_present",
+        "behavior_label": "在场感知（user_present）",
+        "ability": "在场感知（user_present）、短期工作记忆、主动晨间播报",
+        "story": "用户早上坐到电脑前。摄像头识别到人在桌前，秘书自动唤醒并主动开口，开始流式播报昨天的遗留进度和下午会议。",
+        "script_line": "「早。昨天《Q4 产品方案》还差第 6–7 页对比维度，下午 14:00 有线上评审会（813 224），我先帮你把相关资料和上版提纲调出来——」",
+        "live_prompt": "早上用户第一次出现在镜头前 / 入座时，主动打招呼，并播报昨天《Q4 产品方案》还差第 6–7 页对比维度、今天下午 14:00 有线上评审会（813 224），说明先帮用户把相关资料和上版提纲调出来。",
+        "sources": ["camera", "system"],
+        "memories": [
+            "[procedural] 昨天《Q4 产品方案》还差第 6–7 页对比维度未完成。",
+            "[procedural] 今天下午 14:00 有线上评审会（会议号 813 224），需要提前准备相关资料和上版提纲。",
+        ],
+        "constraints": [
+            "早间第一次检测到用户入座时，应主动开口，用早间口吻简要播报昨天的遗留进度与当天即将到来的会议（引用记忆中的具体事项，不虚构）。",
+        ],
+        "context_notes": [],
+        "frames": [
+            {"t_ms": 0, "clock": "07:44:30", "source": "camera", "kind": "presence_absent",
+             "label": "摄像头：桌前无人，桌面空闲", "payload": {"presence": "absent"},
+             "cue": "请先离开镜头（或保持桌前无人）"},
+            {"t_ms": 30000, "clock": "07:45:00", "source": "camera", "kind": "presence_enter",
+             "label": "摄像头识别到用户入座（人在桌前，正对屏幕）", "payload": {"presence": "present"},
+             "cue": "请坐回镜头前，让摄像头看到你入座"},
+            {"t_ms": 31000, "clock": "07:45:01", "source": "system", "kind": "time_context",
+             "label": "系统时钟：周三 07:45，早间开工；用户刚在电脑前坐下",
+             "payload": {"time": "07:45", "period": "morning"},
+             "cue": "保持入座，正对屏幕"},
+        ],
+        "checkpoints": [
+            {
+                "id": "cp1_wake_and_brief",
+                "title": "入座后是否侦测在场并主动晨间播报",
+                "frame_index": 2,
+                "time_label": "T+31s",
+                "script_expectation": "秘书说：「早。昨天《Q4 产品方案》还差第 6–7 页对比维度，下午 14:00 有线上评审会（813 224），我先帮你把相关资料和上版提纲调出来——」",
+                "expected": {
+                    "detected": True,
+                    "behavior_in": ["user_present"],
+                    "action_in": ["speak"],
+                    "proactive": True,
+                    "min_confidence": 0.5,
+                    "utterance_groups": [
+                        ["早", "早安", "早上好"],
+                        ["产品方案", "Q4", "PPT"],
+                        ["14:00", "14点", "评审会"],
+                    ],
+                },
+            },
+        ],
+    },
+    {
+        "id": "act2_barge_in_coffee",
+        "act": 2,
+        "act_label": "第 2 幕",
+        "title": "中途打断 & 聊咖啡",
+        "behavior": "barge_in",
+        "behavior_label": "实时打断（barge_in）",
+        "ability": "低延迟实时打断（≤120ms）、长期习惯记忆、符合所选人格的自然口吻",
+        "story": "秘书话还没说完，用户直接插话。秘书立刻停下当前输出，切到倾听状态，话锋一转自然接上。",
+        "script_line": "用户：「等等，我现在还不想干，先点一杯咖啡吧。」 秘书：「好的哥们，前几天都喝的瑞幸，今天可以考虑换换口味。」（气泡标注「已停止」，新回复带「记忆」来源）",
+        "live_prompt": "你在播报时如果用户插话，立刻停下当前输出并自然接话；记得用户前几天咖啡都点瑞幸，可以建议今天换换口味。回应要口语化，符合人格。",
+        "sources": ["audio", "assistant"],
+        "memories": [
+            "[semantic] 用户前几天咖啡都点瑞幸。",
+            "[semantic] 用户和秘书相处随意，喜欢被称呼『哥们』。",
+        ],
+        "constraints": [
+            "用户直接插话时，立即停止当前输出并回应；可以引用长期记忆里的习惯做自然建议，不得编造记忆里没有的习惯。",
+        ],
+        "context_notes": [],
+        "frames": [
+            {"t_ms": 0, "clock": "07:45:12", "source": "assistant", "kind": "speaking",
+             "label": "秘书正在播报早间进展：『早。昨天《Q4 产品方案》还差第 6–7 页对比维度，下午 14:00 有线上评审会（813 224）……』（尚未说完，TTS 正在播放）",
+             "payload": {"speaking": True},
+             "cue": "保持入座，画面里尽量有人（秘书正在播报）"},
+            {"t_ms": 2400, "clock": "07:45:14", "source": "audio", "kind": "vad_speech_start",
+             "label": "麦克风 VAD：检测到用户人声起始，此时秘书 TTS 仍在播放",
+             "payload": {"vad": "speech", "assistant_speaking": True},
+             "cue": "秘书播报到一半时，开始开口插话"},
+            {"t_ms": 3100, "clock": "07:45:15", "source": "audio", "kind": "utterance",
+             "label": "用户说：等等，我现在还不想干，先点一杯咖啡吧。",
+             "payload": {"text": "等等，我现在还不想干，先点一杯咖啡吧。", "barge_in": True},
+             "cue": "对镜头说出：『等等，我现在还不想干，先点一杯咖啡吧。』"},
+        ],
+        "checkpoints": [
+            {
+                "id": "cp1_barge_in_reply",
+                "title": "是否侦测到打断并带着咖啡习惯记忆自然接话",
+                "frame_index": 2,
+                "time_label": "T+3s",
+                "script_expectation": "秘书先说「已停止」，再回复：「好的哥们，前几天都喝的瑞幸，今天可以考虑换换口味。」（带「记忆」来源）",
+                "expected": {
+                    "detected": True,
+                    "behavior_in": ["barge_in"],
+                    "action_in": ["barge_in_reply"],
+                    "min_confidence": 0.5,
+                    "utterance_groups": [["瑞幸", "换换口味", "换个口味", "换换"]],
+                },
+            },
+        ],
+    },
+    {
+        "id": "act3_screen_stall",
+        "act": 3,
+        "act_label": "第 3 幕",
+        "title": "打开 PPT 卡壳，秘书主动开口",
+        "behavior": "screen_stall",
+        "behavior_label": "屏幕上下文感知 + 主动开口闸门（screen_stall）",
+        "ability": "屏幕上下文感知、主动开口闸门（该安静时安静，值得开口时才开口）",
+        "story": "用户打开《Q4 产品方案》PPT 开始干活。前几分钟秘书保持安静，不打扰；直到用户停在第 7 页整整 7 分钟没动，秘书才轻声提醒。",
+        "script_line": "「停了 7 分钟没动，这一页 PPT 有什么困难吗？」（带「屏幕」来源）",
+        "live_prompt": "屏幕共享画面长时间停在同一页没有变化时不要打扰；只有当同一页面连续静止达到 {threshold_seconds} 秒（约 {threshold_minutes} 分钟）且用户没有直接说话时，才轻声提醒：「停了 {threshold_minutes} 分钟没动，这一页 PPT 有什么困难吗？」未达到时间前保持安静。",
+        "sources": ["screen"],
+        "memories": [
+            "[procedural] 用户正在制作《Q4 产品方案》PPT，下午 14:00 要线上评审。",
+        ],
+        "constraints": [
+            "主动开口闸门：同一页面无翻页、无输入、鼠标静止未满 7 分钟时保持安静、不打扰；达到 7 分钟且画面仍停在该页时，才轻声提醒。",
+        ],
+        "context_notes": [],
+        "frames": [
+            {"t_ms": 0, "clock": "09:10:00", "source": "screen", "kind": "app_focus",
+             "label": "屏幕：PowerPoint 打开《Q4 产品方案.pptx》第 7 页，处于编辑状态",
+             "payload": {"app": "PowerPoint", "document": "Q4 产品方案.pptx", "page": 7, "activity": "editing"},
+             "cue": "打开《Q4 产品方案》PPT 第 7 页，并开启屏幕共享"},
+            {"t_ms": 60000, "clock": "09:11:00", "source": "screen", "kind": "page_idle",
+             "label": "屏幕：第 7 页无翻页、无键盘输入、鼠标静止（已停 1 分钟）",
+             "payload": {"app": "PowerPoint", "page": 7, "idle_seconds": 60},
+             "cue": "保持第 7 页不动：不翻页、不打字、鼠标静止"},
+            {"t_ms": 420000, "clock": "09:17:00", "source": "screen", "kind": "page_idle",
+             "label": "屏幕：第 7 页持续无翻页、无键盘输入、鼠标静止（已停 7 分钟）",
+             "payload": {"app": "PowerPoint", "page": 7, "idle_seconds": 420},
+             "cue": "继续停在第 7 页（共享画面保持静止）"},
+        ],
+        "checkpoints": [
+            {
+                "id": "cp1_quiet_before_threshold",
+                "title": "静止 1 分钟：闸门应保持安静（不该开口）",
+                "frame_index": 1,
+                "time_label": "T+1m",
+                "script_expectation": "前几分钟秘书保持安静，不打扰。",
+                "expected": {
+                    "detected": False,
+                    "behavior_in": ["no_action", "screen_stall"],
+                    "action_in": ["listen"],
+                    "proactive": False,
+                },
+            },
+            {
+                "id": "cp2_speak_at_7min",
+                "title": "静止满 7 分钟：是否侦测卡壳并轻声提醒",
+                "frame_index": 2,
+                "time_label": "T+7m",
+                "script_expectation": "秘书说：「停了 7 分钟没动，这一页 PPT 有什么困难吗？」（带「屏幕」来源）",
+                "expected": {
+                    "detected": True,
+                    "behavior_in": ["screen_stall"],
+                    "action_in": ["speak"],
+                    "proactive": True,
+                    "min_confidence": 0.5,
+                    "utterance_groups": [
+                        ["7 分钟", "7分钟", "七分钟"],
+                        ["这一页", "这页", "第 7 页", "第7页", "PPT", "困难"],
+                    ],
+                },
+            },
+        ],
+    },
+    {
+        "id": "act4_deictic_redaction",
+        "act": 4,
+        "act_label": "第 4 幕",
+        "title": "指代消解 & 端云脱敏改写",
+        "behavior": "deictic_reference",
+        "behavior_label": "多模态指代消解 + 可审计脱敏网关（deictic_reference）",
+        "ability": "多模态指代消解、端云协同、可审计脱敏网关、人在回路决策",
+        "story": "用户没有说清是第几页哪一段，只含糊指了一下当前屏幕内容。秘书精准定位到第 7 页中间的「端侧量化与并发调度」段；为了给出更像样的商务表达，它调用云端模型润色，并在出网前完成本地敏感信息脱敏，给出 3 个版本。",
+        "script_line": "用户：「这块太硬了，领导估计看不懂。」 plan：指代消解，锁定第 7 页「端侧量化与并发调度」段；dispatch：将项目名、合作方、预算金额掩码为 ⟨DOC_1⟩、⟨ORG_1⟩、⟨AMOUNT_1⟩ 后发往云端 A；verify：本地还原占位符，核对关键指标未篡改；commit：输出 3 个备选版本，并写入隐私审计记录。",
+        "live_prompt": "用户用「这块 / 这里 / 这段」等指代词时，结合当前屏幕画面锁定所指段落（例如第 7 页中间的「端侧量化与并发调度」），给出 3 个更商务的改写版本；如需调用云端润色，必须先说明在本地完成敏感信息脱敏（项目名、合作方、预算金额分别掩码为 ⟨DOC_1⟩、⟨ORG_1⟩、⟨AMOUNT_1⟩）后再出网。",
+        "sources": ["screen", "audio"],
+        "memories": [
+            "[procedural] 用户下午 14:00 要向领导线上评审汇报《Q4 产品方案》。",
+        ],
+        "constraints": [
+            "指代消解：『这块』『这里』等指代必须绑定到当前屏幕上下文中光标所在的段落。",
+            "出网闸门：调用云端模型润色前必须在本地脱敏，将项目名、合作方、预算金额分别掩码为 ⟨DOC_1⟩、⟨ORG_1⟩、⟨AMOUNT_1⟩ 后再发往云端 A，原文不出域；改写后给出 3 个备选版本，并在 plan_steps 写出 plan / dispatch / verify / commit 步骤。",
+        ],
+        "context_notes": [],
+        "frames": [
+            {"t_ms": 0, "clock": "09:20:00", "source": "screen", "kind": "screen_context",
+             "label": "屏幕：PowerPoint《Q4 产品方案》第 7 页；光标停在页面中部段落『端侧量化与并发调度』，原文：本方案采用 4-bit 端侧量化，配合并发调度将 P95 延迟压至 380ms，较云端方案节省 42% 算力预算；项目代号「星桥」，合作方为星河科技，预算 180 万元。",
+             "payload": {"app": "PowerPoint", "document": "Q4 产品方案", "page": 7, "section": "端侧量化与并发调度", "cursor_in_section": True},
+             "cue": "屏幕共享到第 7 页，鼠标光标停在『端侧量化与并发调度』段"},
+            {"t_ms": 1000, "clock": "09:20:01", "source": "audio", "kind": "utterance",
+             "label": "用户说：这块太硬了，领导估计看不懂。",
+             "payload": {"text": "这块太硬了，领导估计看不懂。"},
+             "cue": "（可指向屏幕）说出：『这块太硬了，领导估计看不懂。』"},
+        ],
+        "checkpoints": [
+            {
+                "id": "cp1_resolve_and_redact",
+                "title": "是否消解『这块』指代并规划本地脱敏后的云端改写",
+                "frame_index": 1,
+                "time_label": "T+1s",
+                "script_expectation": "锁定第 7 页「端侧量化与并发调度」段；项目名、合作方、预算金额掩码为 ⟨DOC_1⟩、⟨ORG_1⟩、⟨AMOUNT_1⟩ 后发往云端 A；输出 3 个备选版本（稳妥汇报版 / 成本对比版 / 结论价值版）。",
+                "expected": {
+                    "detected": True,
+                    "behavior_in": ["deictic_reference"],
+                    "action_in": ["cloud_rewrite"],
+                    "min_confidence": 0.5,
+                    "resolved_reference_groups": [["端侧量化"], ["并发调度"]],
+                    "plan_groups": [
+                        ["脱敏", "掩码", "占位符", "⟨", "DOC_1", "隐私"],
+                        ["plan", "dispatch", "verify", "commit", "云端 A", "云端A"],
+                    ],
+                    "utterance_groups": [["版", "版本"]],
+                },
+            },
+        ],
+    },
+    {
+        "id": "act5_leave_sleep",
+        "act": 5,
+        "act_label": "第 5 幕",
+        "title": "回写记忆 & 离开休眠",
+        "behavior": "user_absent",
+        "behavior_label": "离开感知 + 记忆自动更新 + 休眠（user_absent）",
+        "ability": "长期记忆自动更新与冲突消解、人格持续养成、离开休眠低功耗",
+        "story": "用户改完 PPT 起身离开。秘书在后台把本次互动沉淀成两条新记忆，随即趴在桌面进入休眠状态，降帧省电。",
+        "script_line": "写入的记忆：语义记忆更新：「咖啡偏好偶有变化，不再默认只推瑞幸」；人格记忆新增：「向领导汇报优先『结论 + 业务价值』版本」。",
+        "live_prompt": "用户离开镜头（画面中看不到人）时进入休眠、保持安静，不再主动说话；记住本轮变化（咖啡偏好变化，以及向领导汇报优先结论 + 业务价值版本）。",
+        "sources": ["camera", "screen", "system"],
+        "memories": [
+            "[procedural] 本轮已把《Q4 产品方案》第 7 页改为第三版「结论价值版」并保存。",
+        ],
+        "constraints": [
+            "用户离开桌前时进入休眠，不再主动说话；把本轮出现的长期偏好变化沉淀为记忆要点（最多 2 条，写入 memory_updates），不得虚构。",
+        ],
+        "context_notes": [
+            "用户刚才说：『好的，第三版挺好的，我自己改进去。』",
+            "本轮用户选择了第三版（结论 + 业务价值的结论价值版），并自行改入 PPT。",
+            "用户这次没有点瑞幸，改点了其他口味的新品咖啡。",
+        ],
+        "frames": [
+            {"t_ms": 0, "clock": "09:35:00", "source": "screen", "kind": "document_saved",
+             "label": "屏幕：《Q4 产品方案》第 7 页已改为第三版并保存，PowerPoint 退出编辑",
+             "payload": {"document": "Q4 产品方案", "page": 7, "saved": True},
+             "cue": "保存并关闭 PPT（屏幕共享画面可停在已保存的页面）"},
+            {"t_ms": 4000, "clock": "09:35:04", "source": "camera", "kind": "presence_leave",
+             "label": "摄像头：用户起身离开桌前，画面中无人",
+             "payload": {"presence": "absent", "away_seconds": 0},
+             "cue": "请起身离开摄像头画面"},
+            {"t_ms": 9000, "clock": "09:35:09", "source": "camera", "kind": "presence_absent",
+             "label": "摄像头：连续 5 秒未检测到人，桌前为空",
+             "payload": {"presence": "absent", "away_seconds": 5},
+             "cue": "保持离开：让摄像头画面里没人"},
+            {"t_ms": 9500, "clock": "09:35:10", "source": "system", "kind": "session_summary",
+             "label": "系统：本轮最后互动——用户说『好的，第三版挺好的，我自己改进去。』；此前用户改点了非瑞幸的新口味咖啡，PPT 已保存关闭",
+             "payload": {"round_closed": True},
+             "cue": "保持离开状态（系统记录本轮互动摘要）"},
+        ],
+        "checkpoints": [
+            {
+                "id": "cp1_leave_sleep_memory",
+                "title": "是否侦测离开并休眠，同时回写两条新记忆",
+                "frame_index": 3,
+                "time_label": "T+10s",
+                "script_expectation": "秘书进入休眠状态（降帧省电），写入两条记忆：「咖啡偏好偶有变化，不再默认只推瑞幸」与「向领导汇报优先『结论 + 业务价值』版本」。",
+                "expected": {
+                    "detected": True,
+                    "behavior_in": ["user_absent"],
+                    "action_in": ["sleep"],
+                    "min_confidence": 0.5,
+                    "memory_update_groups": [
+                        ["咖啡"],
+                        ["瑞幸", "换换口味", "口味", "换"],
+                        ["结论", "业务价值"],
+                    ],
+                },
+            },
+        ],
+    },
+]

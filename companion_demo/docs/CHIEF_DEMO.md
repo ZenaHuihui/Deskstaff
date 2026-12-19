@@ -304,7 +304,7 @@ call("POST", f"/api/chief/realtime/sessions/{sid}/close", {"reason": "user_stop"
 
 ## 7. 开发者控制台
 
-`/chief` 单页七个页签（顶栏显示实现版本 v0.3；统一主题与交互风格）：
+`/chief` 单页八个页签（顶栏显示实现版本 v0.3；统一主题与交互风格）：
 
 - **对话与任务**：主会话、意图路由/命中记忆侧栏、示例问题（含本地立项与 A2A 调研立项）、通道强制。
 - **实时双工**：创建 audio/video 会话；运行中开关音频/视频/`force_listen`/`max_slice_nums`；模拟音频/视频流式输入与单次追加；实时事件流、文本输出、可选音频播放、最近会话。
@@ -313,6 +313,7 @@ call("POST", f"/api/chief/realtime/sessions/{sid}/close", {"reason": "user_stop"
 - **A2A 连接**：Agent 卡片（接口、哈希、skills、授权）、登记 Agent Card、Grants（可撤销）、ExternalJob、出站审计链。
 - **记忆与模型**：模型/Embedding 配置与 Key 状态、Embedding 连接检查、选型说明、记忆检索、离线整理、长期记忆列表。
 - **后台调试台（DEV，页签 07）**：Duplex 会话控制、麦克风/摄像头/屏幕共享/模拟流/手动输入、原始事件与全局事件、HTTP 回放；详见 7.1。
+- **主动侦测测试（LAB，页签 08）**：按演示剧本五幕回放实时双工感知时间线，在检测点调用当前模型判定行为是否被侦测并评分（入座唤醒 / 中途打断 / 屏幕停滞 / 指代消解 / 离开休眠）；支持可调倍速回放、整场一键检测、可选附加画面、检测记录持久化与回看；详见 7.2 与 [ProactiveLab.md](ProactiveLab.md)。
 - 顶部状态条：模型 / Embedding / 人格 / SSE；SSE 实时刷新任务、审批、Job、审计、试聘与记忆，断开时自动轮询兜底。
 
 ### 7.1 后台调试台（同一页面的「后台调试台」页签，`/chief#debug` / `/chief/debug`）
@@ -336,7 +337,24 @@ call("POST", f"/api/chief/realtime/sessions/{sid}/close", {"reason": "user_stop"
 | 任务/审批 | `GET /api/chief/tasks`、`GET /api/chief/tasks/{id}`、`POST /api/chief/tasks/{id}/cancel`、`GET /api/chief/approvals`、`POST /api/chief/approvals/{id}/approve|reject` |
 | A2A | `GET/POST /api/chief/agents`、`GET /api/chief/grants`、`POST /api/chief/grants/{id}/revoke`、`GET /api/chief/jobs`、`POST /api/chief/jobs/{id}/respond`、`GET /api/chief/audit`、`GET /api/chief/artifacts[/{id}]` |
 | 记忆 | `GET /api/chief/memories`、`GET /api/chief/memory/status`、`POST /api/chief/memory/search`、`POST /api/chief/memory/consolidate` |
+| 主动侦测 | `GET /api/chief/proactive/capabilities`、`GET /api/chief/proactive/scenarios`、`POST /api/chief/proactive/evaluate`、`POST /api/chief/proactive/run`、`GET /api/chief/proactive/runs`、`GET /api/chief/proactive/runs/{id}` |
 | 演示 A2A 服务 | `GET /demo-agent/.well-known/agent-card.json`、`POST /demo-a2a`（JSON-RPC 2.0） |
+
+### 7.2 实时双工主动侦测（页签 08，`/chief#proactive` / `/chief/proactive`）
+
+面向“主动业务”能力验收的开发者页签，**在真实的实时双工会话过程中侦测主动行为**（不再以离线时间线回放为主流程）：
+
+- **演绎环境**：点「▶ 开启实时双工并侦测」→ 创建 Chief 实时双工会话（`POST /api/chief/realtime/sessions`；`video` 模式 = 麦克风音频 + 摄像头/屏幕画面，`audio` 模式仅麦克风）→ 浏览器用 `getUserMedia` 采集麦克风并重采样为 16kHz 单声道 float32 PCM（100ms 分片 → `/input/append`）；`video` 模式下把摄像头（640 宽 JPEG）或屏幕共享（960 宽 JPEG，开启共享后优先）约 1 秒一帧写入同一会话（后端按 1 秒音频窗口合并后发往双工上游）。
+- **实时感知信号（来自真实双工流）**：后端为每个活动双工会话挂一个轻量 watcher（`companion/chief_proactive_live.py`），在 `_flush_duplex_input` 实际上行窗口与 `_on_duplex_event` 输出事件上打点：音频 RMS 人声活动（`voiced` / `speech_onsets`）、**实时打断候选**（`barge_in_candidate` = 人声起始时秘书正在输出 text/audio）、画面哈希变化与**画面静止时长**（`still_seconds` / `frame_changes`，观察点 60s 与阈值 `still_threshold_seconds`）、秘书输出状态（`assistant_speaking` / `output_text_chunks`），以及真实事件时间线（`vad_speech_start` / `vad_speech_end` / `barge_in` / `frame_changed` / `frame_same` / `frame_still` / `speaking`）。
+- **双工模型自身侦测（不另调模型）**：创建带 `proactive` 的双工会话时，后端把**主动行为规则**追加到双工会话 `system_prompt`（`_build_proactive_duplex_prompt`：优先级规则 + 场景规则 `live_prompt` + 阈值）。双工模型自己在实时音视频流中判断何时保持安静 / 主动开口，文本输出走 `output.text`、语音输出走 `output.audio`（**同一路语音、同一音色**，页面只播放 `output.audio`，不再使用浏览器 TTS，也不再并发调用独立文本模型，因此不会输出打架）。后端 watcher 只做**流上观察判定**（`companion/chief_proactive_live.py`）：把 `output.text/audio` 归并为 speech burst，区分“用户发言后的优先回应”（burst 起始距用户人声 ≤4s）与“模型主动开口”（此前无用户发言），对照当前场景/检查点期望（`speak` / `reply` / `quiet` / `sleep`）生成判定结果（`observer:true, source:"duplex_model_output", model.voice:"duplex_output.audio"`）。
+- **优先级**：用户直接说话 / 提问 / 插话永远优先于主动侦测——系统提示要求“用户直接说话或插话时立刻停止输出并回应用户；用户说话期间不要抢话”；观察判定中用户发言后模型的新 burst 记为“用户优先交互”回应，**不计作主动侦测**，也不能满足等待中的主动开口检查；只有用户未直接交互时的模型开口才算主动触发。
+- **观察窗口**：`manual_cue`（页面「✅ 我已完成该动作（开始判定）」）按当前场景/检查点期望启动观察：`speak`（等待模型在 `wait_timeout_seconds` 内主动开口，默认 12s）、`reply`（用户发言后等待模型回应）、`quiet`/`sleep`（在 `quiet_window_seconds` 内模型保持安静则通过，提前主动开口则 FAIL）；`barge_in` / `user_speech` 自动为第 2/4 幕启动 `reply` 观察；`still_watch`（60s）/`still_threshold` 自动为第 3 幕启动 `quiet` / `speak` 观察。观察超时则 FAIL；`observer` 结果仍用 `evaluate_detection` 判触发（`JSON 可解析` 不适用、`detected/behavior/action/proactive` 为核心，话术/证据/指代/脱敏/记忆要点为参考项 `advisories`）。`auto=false` 时只做手动 cue 观察。
+- **页面操作**：A 区实时双工设置（模式 / 人格 / 场景 / 自动观察 / 等待响应 s / 安静观察 s / 静止阈值 s / 摄像头与屏幕预览 / ✅ 我已完成该动作 / `🔊 播放双工语音` 开关 / 结束会话）；B 区演绎脚本 + 当前提示 + 实时感知信号 chips + pending 观察 + 实时事件时间线；C 区观察判定结果卡（PASS/FAIL/自由、触发来源、双工模型自身输出标记、核心判定项、参考项、模型本次话语 `output.text`、证据、理由）；D 区最近检测记录（`chief_proactive_runs`，实时与离线同表）。
+- **接口**：`GET /api/chief/proactive/live/{session_id}`、`POST /api/chief/proactive/live/{session_id}/start {scenario_id?, persona_id?, auto?, still_threshold_seconds?, wait_timeout_seconds?, quiet_window_seconds?, voice_rms?, use_memories?}`、`POST /api/chief/proactive/live/{session_id}/stop`、`POST /api/chief/proactive/live/{session_id}/cue {scenario_id?}`（`/evaluate` 为同义别名）；创建双工会话时传 `proactive:{scenario_id?, still_threshold_seconds?, auto?, ...}` 会同时注入主动规则到 system_prompt 并开启观察 watcher。
+- **离线脚本自检（保留为 API）**：`POST /api/chief/proactive/evaluate`（单检测点，支持 `images:[{source:"camera"|"screen", data}]` ≤2 张或 `image` 单张）、`POST /api/chief/proactive/run`（整场）、`GET /api/chief/proactive/scenarios`、`GET /api/chief/proactive/runs[/{id}]` 仍保留，用于无麦克风/无摄像头的自动化回归与脚本化回放；页面 08 默认走实时双工通道。
+- **音频输出**：页面只播放双工上游的 `output.audio`（24kHz 单声道 float32 PCM，轮询会话 `/events` 每 300ms 用 Web Audio 顺序播放），即双工模型自己的声音；`🔊 播放双工语音：开/关` 按钮控制播放/静音。不再使用浏览器 `speechSynthesis` 合成第二把声音——主动开口的文本与语音都来自同一个双工模型（`output.text` / `output.audio`），结果卡展示该次 burst 的 `output.text` 作为文字对照。
+- **模型 provider 边界**：Chief 的双工通道（`/api/chief/realtime/sessions`）仅在 `provider=mock` 或 `minicpm_realtime` 下可用；`hackson`（N1X）配置下双工 transport 为 `unsupported`（既有 P2 限制），页面会提示开启失败——N1X 工作台当前是浏览器直连 N1X `/ws` 的实时双工，不在 Chief 双工 watcher 覆盖内。`--mock` 模式下双工上游为 `MockDuplexTransport`（第二轮输入起固定回显一段 mock 文本/音频），watcher 仍处理真实浏览器音频/画面信号并由双工模型自身输出触发观察判定，用于验证实时链路、优先级与页面；真实主动行为质量需接 `minicpm_realtime` 实测。
+- **不影响的边界**：实时侦测不写入主会话消息、不读写长期记忆、不改变当前人格；记录写入 `chief_proactive_runs` 并发布全局 SSE `proactive.evaluated`（`live:true`）与会话事件 `proactive.detected`。
 
 ## 8. 测试
 

@@ -53,6 +53,7 @@ const TAB_INFO = {
   a2a: ['A2A 连接', 'A2A v1.0 · Agent Card · Egress Gate · ExternalJob · 哈希链审计'],
   knowledge: ['记忆与模型', '模型连接 · 向量检索 · 长期记忆'],
   debug: ['后台调试台', 'Duplex 输入采集 · 流式写入 · 原始事件 · 全局总线 · HTTP 回放（开发者内部使用）'],
+  proactive: ['主动侦测测试', '实时双工感知回放 → 调用模型侦测五幕演示行为：入座唤醒 / 中途打断 / 屏幕停滞 / 指代消解 / 离开休眠'],
 };
 
 const state = {
@@ -128,6 +129,9 @@ function switchTab(tab) {
   if (tab === 'knowledge') scheduleRefresh('memory');
   if (tab === 'debug' && window.ChiefDebug && typeof window.ChiefDebug.activate === 'function') {
     window.ChiefDebug.activate().catch(() => {});
+  }
+  if (tab === 'proactive' && window.ChiefProactive && typeof window.ChiefProactive.activate === 'function') {
+    window.ChiefProactive.activate().catch(() => {});
   }
 }
 
@@ -1941,7 +1945,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   const wantsDebug = /\/chief\/debug\/?$/.test(location.pathname) || location.hash === '#debug';
   if (wantsDebug) switchTab('debug');
-  window.addEventListener('hashchange', () => { if (location.hash === '#debug') switchTab('debug'); });
+  const wantsProactive = /\/chief\/proactive\/?$/.test(location.pathname) || location.hash === '#proactive';
+  if (wantsProactive) switchTab('proactive');
+  window.addEventListener('hashchange', () => {
+    if (location.hash === '#debug') switchTab('debug');
+    if (location.hash === '#proactive') switchTab('proactive');
+  });
   window.addEventListener('beforeunload', () => {
     const cur = state.duplexCurrent;
     if (cur && (cur.status === 'active' || cur.status === 'reconnecting')) {

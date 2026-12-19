@@ -152,7 +152,17 @@ def _client_contract() -> dict:
         {"group": "realtime", "method": "GET", "path": "/api/chief/realtime/sessions/{id}/events?after=0&limit=200", "summary": "事件轮询（seq 单调递增）"},
         {"group": "realtime", "method": "GET", "path": "/api/chief/realtime/sessions/{id}/stream?after=0", "summary": "会话 SSE（text/event-stream，支持 Last-Event-ID）"},
         {"group": "realtime", "method": "POST", "path": "/api/chief/realtime/sessions/{id}/close", "summary": "关闭会话 {reason?}"},
-        {"group": "events", "method": "GET", "path": "/api/chief/stream", "summary": "全局 SSE：task/approval/job/agent/grant/duplex 等事件"},
+        {"group": "proactive", "method": "GET", "path": "/api/chief/proactive/capabilities", "summary": "主动行为侦测台能力与当前模型信息"},
+        {"group": "proactive", "method": "GET", "path": "/api/chief/proactive/scenarios", "summary": "演示剧本五幕场景、实时双工感知时间线与检测点（含 expected 供页面评分）"},
+        {"group": "proactive", "method": "POST", "path": "/api/chief/proactive/evaluate", "summary": "回放到指定检测点并调用模型侦测 {scenario_id, checkpoint_id?, persona_id?, use_memories?, image?}"},
+        {"group": "proactive", "method": "POST", "path": "/api/chief/proactive/run", "summary": "一次跑完某场景的全部检测点并汇总通过率"},
+        {"group": "proactive", "method": "GET", "path": "/api/chief/proactive/runs", "summary": "最近检测记录与统计（持久化于 chief_proactive_runs）"},
+        {"group": "proactive", "method": "GET", "path": "/api/chief/proactive/runs/{id}", "summary": "单次检测详情（原始输出、检查项、提示词）"},
+        {"group": "proactive", "method": "GET", "path": "/api/chief/proactive/live/{session_id}", "summary": "实时双工会话的主动行为观察状态（真实流感知信号、事件时间线、pending 观察、双工模型输出判定结果）"},
+        {"group": "proactive", "method": "POST", "path": "/api/chief/proactive/live/{session_id}/start", "summary": "配置实时双工观察（scenario_id?, auto?, still_threshold_seconds?, wait_timeout_seconds?, quiet_window_seconds?, voice_rms?）；主动规则在创建会话时写入双工 system_prompt"},
+        {"group": "proactive", "method": "POST", "path": "/api/chief/proactive/live/{session_id}/stop", "summary": "停止该双工会话的实时观察"},
+        {"group": "proactive", "method": "POST", "path": "/api/chief/proactive/live/{session_id}/cue", "summary": "手动标记『我已按演绎脚本完成该动作』并开始观察双工模型自身是否响应（/evaluate 为同义别名）"},
+        {"group": "events", "method": "GET", "path": "/api/chief/stream", "summary": "全局 SSE：task/approval/job/agent/grant/duplex/proactive 等事件"},
         {"group": "demo-a2a", "method": "GET", "path": "/demo-agent/.well-known/agent-card.json", "summary": "内置演示 Research Agent 的 Agent Card"},
         {"group": "demo-a2a", "method": "POST", "path": "/demo-a2a", "summary": "A2A v1.0 JSON-RPC 端点（SendMessage/GetTask/CancelTask）"},
     ]
@@ -351,6 +361,30 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
                 return True
             if path == "/api/chief/system/status":
                 handler._send_json(200, chief.system_status())
+                return True
+            if path == "/api/chief/proactive/capabilities":
+                handler._send_json(200, chief.proactive_capabilities())
+                return True
+            if path == "/api/chief/proactive/scenarios":
+                handler._send_json(200, chief.proactive_scenarios())
+                return True
+            if path == "/api/chief/proactive/runs":
+                raw_limit = (query.get("limit") or ["30"])[0]
+                try:
+                    limit = max(1, min(200, int(raw_limit)))
+                except ValueError as exc:
+                    raise ValueError("limit 参数无效") from exc
+                scenario_id = ((query.get("scenario_id") or [""])[0] or "").strip() or None
+                handler._send_json(200, chief.list_proactive_runs(limit=limit, scenario_id=scenario_id))
+                return True
+            if path.startswith("/api/chief/proactive/runs/"):
+                handler._send_json(200, {"run": chief.get_proactive_run(path.rsplit("/", 1)[-1])})
+                return True
+            if path.startswith("/api/chief/proactive/live/"):
+                rest = path[len("/api/chief/proactive/live/"):]
+                if rest.endswith("/start") or rest.endswith("/stop") or rest.endswith("/evaluate") or rest.endswith("/cue"):
+                    raise ValueError("该实时侦测操作需要使用 POST")
+                handler._send_json(200, chief.proactive_live_state(rest))
                 return True
             if path == "/api/chief/client-contract":
                 contract = _client_contract()
@@ -585,6 +619,30 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
             handler._read_json()
             handler._send_json(200, chief.consolidate_memory())
             return True
+        if method == "POST" and path == "/api/chief/proactive/evaluate":
+            data = handler._read_json()
+            handler._send_json(200, chief.proactive_evaluate(data))
+            return True
+        if method == "POST" and path == "/api/chief/proactive/run":
+            data = handler._read_json()
+            handler._send_json(200, chief.proactive_run(data))
+            return True
+        if method == "POST" and path.startswith("/api/chief/proactive/live/"):
+            rest = path[len("/api/chief/proactive/live/"):]
+            data = handler._read_json()
+            if rest.endswith("/start"):
+                handler._send_json(200, chief.start_proactive_live(rest[:-len("/start")], data))
+                return True
+            if rest.endswith("/stop"):
+                handler._send_json(200, chief.stop_proactive_live(rest[:-len("/stop")], data))
+                return True
+            if rest.endswith("/evaluate"):
+                handler._send_json(200, chief.proactive_live_evaluate(rest[:-len("/evaluate")], data))
+                return True
+            if rest.endswith("/cue"):
+                handler._send_json(200, chief.proactive_live_cue(rest[:-len("/cue")], data))
+                return True
+            raise KeyError("接口不存在")
         if path == "/api/chief/memory/search":
             data = handler._read_json()
             query_text = data.get("query")

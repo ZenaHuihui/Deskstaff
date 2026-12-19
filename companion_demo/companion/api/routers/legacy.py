@@ -311,6 +311,8 @@ async def legacy_index():
 @router.api_route("/chief.html", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/chief/debug", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/chief/debug/", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/chief/proactive", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/chief/proactive/", methods=["GET", "HEAD"], include_in_schema=False)
 @router.api_route("/chief-debug.html", methods=["GET", "HEAD"], include_in_schema=False)
 async def chief_console():
     return _static_file(WEB_DIR / "chief.html")

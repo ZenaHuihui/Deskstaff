@@ -412,12 +412,16 @@ React 工作台通过 Chief 后端使用 N1X 上常驻的 MiniCPM-o 4.5 和独�
 
 先按 [N1X 联调说明](companion_demo/docs/N1X.md) 检查三个推理端口及 SSH 转发。仓库包含应用、模型接口适配和嵌入服务代码。MiniCPM 推理引擎与两份模型权重需在 N1X 上单独部署。
 
-在仓库根目录打开两个终端。第一个终端运行 Python 后端。
+在仓库根目录打开两个终端。第一个终端安装锁定依赖并运行 Python 后端（FastAPI 接入层）。
 
 ```bash
 cd companion_demo
-data/asr-venv/bin/python run_chief.py --config config/chief.n1x.json --no-browser
+python -m venv .venv
+.venv/Scripts/python -m pip install -r requirements.lock.txt    # Windows；macOS/Linux 用 .venv/bin/python
+.venv/Scripts/python -m companion --config config/chief.n1x.json --no-browser
 ```
+
+> 旧的 `run_chief.py --config ...` 命令仍然兼容（内部转发到 `python -m companion`）。如果所用 Python 环境（如 `data/asr-venv`）尚未安装 `requirements.lock.txt`，会自动回退到旧版标准库服务，也可显式加 `--legacy-server` 固定使用旧服务。FastAPI 接口文档位于 `http://127.0.0.1:8788/docs`。
 
 第二个终端运行前端。首次安装或依赖锁文件变更时执行 `npm ci`。
 
