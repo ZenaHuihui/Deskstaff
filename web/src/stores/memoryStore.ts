@@ -1,117 +1,91 @@
 import { create } from 'zustand'
 import type { MemoryItem, MemoryLayer } from '../types'
-import { INITIAL_MEMORIES } from '../data/mockData'
-import { formatTime, uid } from '../lib/utils'
 import { api } from '../lib/api'
+import { useAppStore } from './appStore'
 
 interface MemoryStoreState {
   items: MemoryItem[]
   query: string
   addedToday: number
-  lastDeleted: MemoryItem | null
-
   hydrate: () => Promise<void>
   searchRemote: (q: string) => Promise<void>
   setQuery: (q: string) => void
-  addMemory: (layer: MemoryLayer, content: string, source?: string) => void
-  updateMemory: (id: string, content: string) => void
-  toggleMuted: (id: string) => void
+  addMemory: (layer: MemoryLayer, content: string, source?: string) => Promise<boolean>
+  updateMemory: (id: string, content: string) => Promise<boolean>
+  toggleMuted: (id: string) => Promise<void>
   deleteWithUndo: (id: string) => MemoryItem | null
-  undoDelete: () => void
-  clearTempMemories: () => void
+  undoDelete: (id: string) => void
+}
+
+const pending = new Map<string, number>()
+let generation = 0
+function warn(message: string) {
+  useAppStore.getState().pushToast({message, variant: 'warn'})
+  return false
 }
 
 export const useMemoryStore = create<MemoryStoreState>((set, get) => ({
-  items: INITIAL_MEMORIES,
+  items: [],
   query: '',
-  addedToday: 12,
-  lastDeleted: null,
+  addedToday: 0,
 
   hydrate: async () => {
-    const remote = await api.getMemory()
-    if (remote && remote.length > 0) {
-      set({ items: remote })
-    }
+    await Promise.all([
+      get().searchRemote(get().query),
+      api.getMetricsToday().then(data => {
+        if (data?.memory_added_today != null) set({addedToday: data.memory_added_today})
+      }),
+    ])
   },
 
   searchRemote: async (q) => {
-    const trimmed = q.trim()
-    const remote = await api.getMemory(undefined, trimmed || undefined)
-    if (remote && remote.length > 0) {
-      set({ items: remote })
-    }
+    const request = ++generation
+    const remote = await api.getMemory(undefined, q.trim() || undefined)
+    if (request !== generation || get().query !== q) return
+    if (remote) set({items: remote.filter(m => !pending.has(m.id))})
+    else warn('记忆读取失败，请检查后端与嵌入服务')
   },
 
   setQuery: (query) => set({ query }),
 
-  addMemory: (layer, content, source = '对话 · 本地写入') => {
-    const trimmed = content.trim()
-    if (!trimmed) return
-    const item: MemoryItem = {
-      id: uid('mem'),
-      layer,
-      content: trimmed,
-      source,
-      confidence: 0.92,
-      lastHit: '刚刚',
-      updatedAt: `今天 ${formatTime()}`,
+  addMemory: async (layer, content, source = '手动新增') => {
+    if (!await api.createMemory({layer, content:content.trim(), source})) return warn('记忆写入失败')
+    set({query: ''})
+    await get().hydrate()
+    return true
+  },
+
+  updateMemory: async (id, content) => {
+    if (!await api.updateMemory(id, {content:content.trim()})) return warn('修改失败，请重试')
+    await get().hydrate()
+    return true
+  },
+
+  toggleMuted: async (id) => {
+    const item = get().items.find(m => m.id === id)
+    if (!item || !await api.updateMemory(id, {muted:!item.muted})) {
+      warn('记忆状态更新失败')
+      return
     }
-    set((s) => ({ items: [item, ...s.items], addedToday: s.addedToday + 1 }))
-    api.createMemory({ layer, content: trimmed, source }).then((saved) => {
-      if (saved?.id) {
-        set((s) => ({
-          items: s.items.map((m) => (m.id === item.id ? { ...m, ...saved } : m)),
-        }))
-      }
-    }).catch(() => {})
-  },
-
-  updateMemory: (id, content) => {
-    const trimmed = content.trim()
-    set((s) => ({
-      items: s.items.map((m) =>
-        m.id === id ? { ...m, content: trimmed, updatedAt: `今天 ${formatTime()}` } : m,
-      ),
-    }))
-    api.updateMemory(id, { content: trimmed }).catch(() => {})
-  },
-
-  toggleMuted: (id) => {
-    const current = get().items.find((m) => m.id === id)
-    const nextMuted = !current?.muted
-    set((s) => ({
-      items: s.items.map((m) => (m.id === id ? { ...m, muted: nextMuted } : m)),
-    }))
-    api.updateMemory(id, { muted: nextMuted }).catch(() => {})
+    await get().hydrate()
+    useAppStore.getState().pushToast({message:item.muted ? '已恢复记忆' : '已暂停检索这条记忆'})
   },
 
   deleteWithUndo: (id) => {
-    const target = get().items.find((m) => m.id === id) || null
-    if (!target) return null
-    set((s) => ({
-      items: s.items.filter((m) => m.id !== id),
-      lastDeleted: target,
-    }))
-    // Fire and forget REST call (5s undo handled client-side before final commit in real backend)
-    window.setTimeout(() => {
-      if (get().lastDeleted?.id === target.id) {
-        api.deleteMemory(target.id).catch(() => {})
-        set({ lastDeleted: null })
-      }
-    }, 5200)
-    return target
+    const item = get().items.find(m => m.id === id)
+    if (!item || pending.has(id)) return null
+    set(s => ({items:s.items.filter(m => m.id !== id)}))
+    pending.set(id, window.setTimeout(async () => {
+      if (!await api.deleteMemory(id)) warn('删除失败，请重试')
+      pending.delete(id)
+      await get().hydrate()
+    }, 5200))
+    return item
   },
 
-  undoDelete: () => {
-    const item = get().lastDeleted
-    if (!item) return
-    set((s) => ({
-      items: [item, ...s.items],
-      lastDeleted: null,
-    }))
-  },
-
-  clearTempMemories: () => {
-    // Called when rejecting a candidate in interview
+  undoDelete: (id) => {
+    window.clearTimeout(pending.get(id))
+    pending.delete(id)
+    get().hydrate()
   },
 }))

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { motion } from 'framer-motion'
 import {
   ArrowRight,
@@ -50,10 +50,6 @@ export function FirstRunGuide({ onComplete }: FirstRunGuideProps) {
   const [dndStart, setDndStart] = useState(initialPrefs.dndStart)
   const [dndEnd, setDndEnd] = useState(initialPrefs.dndEnd)
   const [petEdge, setPetEdge] = useState<'right' | 'left'>(initialPrefs.petEdge)
-
-  useEffect(() => {
-    refreshBackendPermissions()
-  }, [refreshBackendPermissions])
 
   if (!persona) return null
 
@@ -178,10 +174,12 @@ export function FirstRunGuide({ onComplete }: FirstRunGuideProps) {
             </div>
           </div>
 
-          {/* OS-level Backend Permissions (consistent with Settings -> PerceptionPanel) */}
+          <p className="text-[12.5px] leading-5 text-text-2">
+            开始对话后，首次点击语音、摄像头或截图时，浏览器会请求相应权限。
+          </p>
           <div>
             <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-[12.5px] font-medium text-text-2">系统权限</span>
+              <span className="text-[12.5px] font-medium text-text-2">桌面权限桥（可选）</span>
               <button
                 type="button"
                 onClick={async () => {
@@ -194,7 +192,7 @@ export function FirstRunGuide({ onComplete }: FirstRunGuideProps) {
                 className="inline-flex items-center gap-1 text-[11px] text-text-3 transition-colors hover:text-text-1"
               >
                 <RefreshCw className={cn('h-3 w-3', backendLoading && 'animate-spin')} />
-                {backendConnected ? '刷新' : '重连后端'}
+                {backendConnected ? '刷新' : '检查权限桥'}
               </button>
             </div>
 
@@ -241,7 +239,7 @@ export function FirstRunGuide({ onComplete }: FirstRunGuideProps) {
                         </div>
                         <div className={cn('text-[10.5px]', granted ? 'text-accent' : 'text-text-3')}>
                           {!backendConnected
-                            ? '待连接后端'
+                            ? '未启用权限桥'
                             : granted
                               ? enabled
                                 ? '已授权 · 已开启'

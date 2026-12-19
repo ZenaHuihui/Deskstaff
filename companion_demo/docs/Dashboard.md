@@ -1,0 +1,83 @@
+# 工作台 API 与真机验收
+
+[启动步骤](../../README.md) · [React 操作说明](../../web/README.md) · [推理服务与 RAG](N1X.md)
+
+## 请求路径
+
+前端从 `http://127.0.0.1:5173` 同源访问下表接口。Vite 代理业务接口到 Mac 的 `127.0.0.1:8788`，实时流连接本机 SSH 转发端口。业务接口使用 JSON。请保留浏览器对麦克风、相机、共享窗口的权限提示。
+
+| 入口 | 作用 |
+|---|---|
+| `GET /api/chief/health` | 后端配置和嵌入服务状态，模型是否空闲另查 `http://127.0.0.1:8765/health` |
+| `POST /api/chief/system/probe` | 发送 `{}`，实际调用 Qwen 嵌入接口 |
+| `POST /api/chief/chat/stream` | 主会话文字或图文 SSE，支持强制立项 |
+| `GET /api/chief/stream` | 任务和记忆等事件，工作台据此更新看板 |
+| `GET /api/chief/tasks/{id}` | 完整结果、步骤、审批和产物 |
+| `POST /api/chief/memory/consolidate` | 发送 `{}`，从主会话整理长期记忆 |
+| `WS /ws/perception` | 转发至 `ws://127.0.0.1:8765/ws`，浏览器连接需与工作台同源 |
+| `/api/permissions/*` | 可选桌面权限桥，单独监听 8000 |
+
+下表为工作台数据接口，所有路径统一加前缀 `/api/chief/dashboard`。当前为单人数据库。录用与重新选择只变更工作台设置，保留主会话、记忆和任务。
+
+| 方法与相对路径 | 请求与结果 |
+|---|---|
+| `GET /state` · `POST /state/reset` | 读取或重置入职状态 |
+| `POST /interview` | `message` 与 `traits_vector`，返回 `reply` 和推理回执。面试不写入主会话 |
+| `POST /personas/{id}/hire` | `name`、`hiring_brief`、`preferences`、`traits_vector`，入职完成后保存 |
+| `POST /personas/{id}/reject` | 结束本地面试，后端不保留面试历史 |
+| `PATCH /personas/{id}/traits` | 当前雇员的完整五维 `traits_vector`，均为 0 到 100 |
+| `PATCH /preferences` · `GET /sessions/latest` | 更新偏好，读取主会话历史 |
+| `GET /memory?layer=semantic&q=植物` | 空查询列出记忆，非空查询使用向量检索。可选分类为 semantic、episodic、persona |
+| `POST /memory` · `PATCH /memory/{id}` · `DELETE /memory/{id}` | 新增提供 `layer`、`content` 和可选 `source`。修改支持 `content` 和 `muted` |
+| `GET /tasks` · `POST /tasks` | 合并展示人工卡片与后端任务。新增人工卡片传 `title`、`status`、`step` |
+| `PATCH /tasks/{id}` · `DELETE /tasks/{id}` | 仅适用人工卡片。草稿可启动，进行中可阻塞和恢复，任意状态可完成。移入 blocked 要传 `blockedReason` |
+| `GET /privacy/audit` · `GET /privacy/audit/{id}/diff` | 返回已有的审计摘要，数据库不保存可逆原文映射 |
+| `GET /policy` · `PATCH /policy` | `network_policy` 为 ask、allow 或 deny。仅影响外部代理委派，allow 仍需有效授权 |
+| `GET /metrics/today` | 当日新增记忆数量 |
+
+### 人格和会话
+
+保存时发送如下 JSON。前端每次发起推理时将评分除以 100，并将 `emotionalStability` 改为 `emotional_stability`。直接调用聊天 API 的客户端也应随请求发送归一化后的 `personality`。省略时使用 Chief 当前默认卡片。工作台的候选人和 Chief 内置卡片是两套名录。
+
+```json
+{"traits_vector":{"openness":80,"conscientiousness":85,"extraversion":35,"agreeableness":95,"emotionalStability":90}}
+```
+
+文字请求见 [SSE 示例](N1X.md#2-通过业务-api-流式对话)。附图时增加 `image` 字段，值是 JPEG 或 PNG 的 Base64 data URL，整段最多 950000 字符。使用 `force_channel=chat` 提问，使用 `force_channel=task` 派发纯文字任务。后者返回任务 ID，成稿异步完成。写入记忆和检索使用独立的 Qwen 进程。遇到模型忙返回 409，前端会展示失败原因。
+
+### 连续音视频
+
+1. 发送下方 `start`，等待 `ready`，确认人格、注入层和协商后的音频编码。
+2. 每个 `push` 对应 16000 个 16 kHz 单声道采样点。可同时携带一帧 JPEG 和最多 512 个字符的补充文字。用户仍在讲话时可传 `user_speaking=true`，句尾有停顿时可提前补零发送尾块。
+3. 收到 `ack` 后累加 `text` 并按 `rate` 顺序播放声音。模型可以保持聆听，单个 `push` 不保证收到回答。`end` 结束单轮发言，连接保持。结束通话发送 `cancel` 并关闭连接。
+4. 通话中保存滑杆会发送 `set_personality`，不重建会话。`personality_updated.revision` 表示收到配置。同版本 `ack.revision_steps > 0` 表示实际参与计算。数值变化不能保证每次输出的语气都明显不同。
+
+```json
+{"op":"start","mode":"duplex","continuous":true,"codec":"ima4","personality":{"openness":0.8,"conscientiousness":0.85,"extraversion":0.35,"agreeableness":0.95,"emotional_stability":0.9}}
+{"op":"push","adpcm":"<Base64>","jpeg":"<不含 data URL 前缀的 Base64>","text":"请看看这个图形"}
+{"op":"set_personality","personality":{"openness":0.8,"conscientiousness":0.85,"extraversion":0.86,"agreeableness":0.95,"emotional_stability":0.9}}
+{"op":"cancel"}
+```
+
+`ready.codec=ima4` 时使用无头 IMA ADPCM，块内先高半字节，块间预测值、索引清零，每秒输入为 8000 字节。PCM16 模式使用 `pcm` 字段，小端序，每秒输入为 32000 字节。两者都需 Base64 编码。连续通话直达推理进程，补充文字只进入当次通话上下文，音视频不自动转录入库或触发 RAG。需要可查的历史记录时，结束通话后在主会话发送文字。
+
+## 复测
+
+联调时使用独立数据库和浏览器测试设备。下列命令在仓库根目录的两个终端分别运行，避免在日常使用的数据库写入测试内容。
+
+```bash
+cd companion_demo
+python3 run_chief.py --config config/chief.n1x.json --db "$(mktemp -d)/check.db" --port 8789 --no-browser
+```
+
+```bash
+cd web
+DESKSTAFF_PORT=8789 npm run dev -- --port 5174
+```
+
+打开 5174，逐项检查。
+
+- 面试、录用后改动滑杆，刷新页面后数值保留。
+- 在记忆中写入「用户给窗台上的盆栽取名青柚」。用不同措辞搜索，随后在会话中提问并检查 `done.memories` 和 `done.inference`。
+- 打开摄像头并发送图文问题。再开启语音，两次提问间保持同一条连接，修改滑杆并检查同一版本的实际注入次数。
+- 结束语音，派发「整理成两条待办。周二准备演示，周五提交报名表」。查看任务从进行中变成已完成，核对成稿和对应控制台产物。

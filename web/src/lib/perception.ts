@@ -1,20 +1,16 @@
+import { SpeechBoundary } from './speech'
+import { encodeIma, decodeIma } from './ima'
 import { usePerceptionStore } from '../stores/perceptionStore'
 import { formatTime } from './utils'
 
-/**
- * Global Multimodal Perception Singleton
- * ------------------------------------------------------------------
- * Mounted outside page components so Camera (1s/frame), Screen (1s/frame),
- * and Microphone (realtime PCM16 16kHz) keep running regardless of which
- * Dashboard route is active — including when the Dashboard is collapsed.
- *
- * Uses an inline Web Worker ticker to resist browser background-tab timer throttling.
- *
- * Backend WS contract (/ws/perception):
- *   JSON frames:
- *     { type: "perception.frame", channel: "camera" | "screen", ts: number, mime: "image/jpeg", width: number, height: number, data: "<base64>" }
- *     { type: "perception.audio", ts: number, sample_rate: 16000, format: "pcm16", data: "<base64>" }
- */
+import { useAppStore } from '../stores/appStore'
+import { useSessionStore } from '../stores/sessionStore'
+import { usePetStore } from '../stores/petStore'
+import type { PersonaTraitsVector } from '../types'
+import { toPersonality } from './stream'
+
+// Visual channels preview locally. The microphone owns a single continuous N1X
+// session. Each push contains exactly one second of 16 kHz mono PCM16.
 class PerceptionManager {
   private cameraStream: MediaStream | null = null
   private screenStream: MediaStream | null = null
@@ -30,8 +26,18 @@ class PerceptionManager {
   private audioProcessor: ScriptProcessorNode | null = null
 
   private ws: WebSocket | null = null
-  private reconnectTimer: number | null = null
-  private intentionalDisconnect = false
+  private boundary = new SpeechBoundary()
+  private connectingAudio: Int16Array[] = []
+  private samples = new Int16Array(16000)
+  private compressed = false
+  private filled = 0
+  private pending = 0
+  private spokenId = ''
+  private playAt = 0
+  private extra = ''
+  private screenshotUrl = ''
+  private styleRevision = 0
+  private lastConfirmed = 0
 
   private worker: Worker | null = null
   private fallbackTimer: number | null = null
@@ -49,43 +55,136 @@ class PerceptionManager {
 
   private ensureWs() {
     const store = usePerceptionStore.getState()
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      return
+    if (!store.mic.active || this.ws) return
+    const socket = new WebSocket(store.wsUrl)
+    this.ws = socket
+    const fail = (reason: string) => {
+      if (this.ws !== socket) return
+      useAppStore.getState().pushToast({message:reason, variant:'warn'})
+      usePerceptionStore.getState().patchMic({lastError:reason})
+      this.disableMic()
     }
-    this.intentionalDisconnect = false
-    try {
-      const ws = new WebSocket(store.wsUrl)
-      this.ws = ws
-
-      ws.onopen = () => {
-        usePerceptionStore.getState().setWsConnected(true)
-      }
-
-      ws.onclose = () => {
-        this.ws = null
-        usePerceptionStore.getState().setWsConnected(false)
-        if (this.intentionalDisconnect) return
-        // Reconnect gently only if at least one sensor is still active
-        const s = usePerceptionStore.getState()
-        if (s.camera.active || s.screen.active || s.mic.active) {
-          this.reconnectTimer = window.setTimeout(() => this.ensureWs(), 2000)
+    socket.onopen = () => {
+      const persona = useAppStore.getState().hiredPersona
+      if (this.ws !== socket || !persona) return fail('请先选择角色')
+      socket.send(JSON.stringify({op:'start',mode:'duplex',continuous:true,codec:'ima4',personality:toPersonality(persona.traits)}))
+    }
+    socket.onclose = () => fail('通话连接已关闭，请重新开启语音')
+    socket.onerror = () => fail('无法连接 N1X 实时服务')
+    socket.onmessage = ({data}) => {
+      if (socket !== this.ws) return
+      const e = JSON.parse(data)
+      const chat = useSessionStore.getState()
+      const pet = usePetStore.getState()
+      if (e.event === 'busy') return fail('模型正忙，请稍后重新开启语音')
+      if (e.event === 'error' || e.event === 'personality_error') return fail(e.message)
+      if (e.event === 'ready') {
+        this.compressed = e.codec === 'ima4'
+        store.setWsConnected(true)
+        for (const chunk of this.connectingAudio) this.feed(chunk)
+        this.connectingAudio = []
+        pet.setState('listening')
+        const traits = useAppStore.getState().hiredPersona?.traits
+        if (traits && Object.entries(toPersonality(traits)).some(([key, value]) => e.personality?.[key] !== value)) {
+          this.updateProfile(traits)
         }
       }
-
-      ws.onerror = () => {
-        // onclose will handle state/retry
+      if (e.event === 'personality_updated') {
+        this.styleRevision = e.revision
+        useAppStore.getState().pushToast({message:'通话已同步人格 v' + e.revision})
       }
-    } catch {
-      usePerceptionStore.getState().setWsConnected(false)
+      if (e.event !== 'ack') return
+      this.pending = Math.max(0, this.pending - 1)
+      if (e.revision === this.styleRevision && e.revision > this.lastConfirmed && e.revision_steps > 0) {
+        this.lastConfirmed = e.revision
+        useAppStore.getState().pushToast({message:'人格 v' + e.revision + ' 已实际注入'})
+      }
+      if (e.text) {
+        if (!this.spokenId) this.spokenId = chat.appendMessage({role:'assistant', content:'', source:'local'})
+        chat.appendDelta(this.spokenId, e.text)
+        pet.setState('speaking')
+      }
+      if ((e.adpcm || e.pcm) && this.audioCtx) {
+        const bytes = Uint8Array.from(atob(e.adpcm || e.pcm), c => c.charCodeAt(0))
+        const pcm = e.adpcm ? decodeIma(bytes) : new Int16Array(bytes.buffer)
+        const ctx = this.audioCtx
+        const audio = ctx.createBuffer(1, pcm.length, e.rate || 24000)
+        const floats = audio.getChannelData(0)
+        for (let i = 0; i < pcm.length; i++) floats[i] = pcm[i] / 32768
+        const node = ctx.createBufferSource()
+        node.buffer = audio
+        node.connect(ctx.destination)
+        this.playAt = Math.max(this.playAt, ctx.currentTime + 0.06)
+        node.start(this.playAt)
+        this.playAt += audio.duration
+      }
+      if (e.end) {
+        this.spokenId = ''
+        pet.setState('listening')
+      }
     }
   }
 
-  private sendJson(payload: Record<string, unknown>): number {
-    const text = JSON.stringify(payload)
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(text)
+  updateProfile(traits: PersonaTraitsVector) {
+    if (this.ws?.readyState === WebSocket.OPEN && usePerceptionStore.getState().wsConnected)
+      this.ws.send(JSON.stringify({op:'set_personality',personality:toPersonality(traits)}))
+  }
+
+  supplement(text: string, screenshot = false) {
+    if (usePerceptionStore.getState().pausedAll || !usePerceptionStore.getState().wsConnected || this.extra || text.length > 512) return false
+    if (screenshot) this.screenshotUrl = usePerceptionStore.getState().screen.previewUrl || ''
+    this.extra = text
+    return true
+  }
+
+  private feed(pcm: Int16Array) {
+    const s = usePerceptionStore.getState()
+    if (!this.ws) return 0
+    if (!s.wsConnected) {
+      // Do not clip the opening words during the WS and GPU handshake.
+      this.connectingAudio.push(pcm)
+      if (this.connectingAudio.length > 32) this.connectingAudio.shift()
+      return 0
     }
-    return text.length
+    if (this.ws.readyState !== WebSocket.OPEN) return 0
+    let sent = 0
+    for (let pos = 0; pos < pcm.length;) {
+      const count = Math.min(320 - this.filled % 320, pcm.length - pos)
+      this.samples.set(pcm.subarray(pos, pos+count), this.filled)
+      this.filled += count
+      pos += count
+      if (this.filled % 320) continue
+      this.boundary.observe(this.samples.subarray(this.filled - 320, this.filled))
+      const release = this.pending < 2 && this.boundary.endOfPhrase(this.filled)
+      if (this.filled < 16000 && !release && !(this.extra && this.pending < 2)) continue
+      this.samples.fill(0, this.filled)
+      this.filled = 0
+      if (this.pending >= 3 || this.ws.bufferedAmount > 300000) {
+        s.patchMic({lastError:'推理积压，已跳过一段声音'})
+        continue
+      }
+      const raw = this.compressed ? encodeIma(this.samples) : new Uint8Array(this.samples.buffer)
+      const image = this.screenshotUrl || (s.screen.active && s.screen.previewUrl) || (s.camera.active && s.camera.previewUrl)
+      const payload = JSON.stringify({op:'push', [this.compressed ? 'adpcm' : 'pcm']:btoa(String.fromCharCode(...raw)),
+        user_speaking: !this.extra && this.boundary.speaking,
+        jpeg:image ? image.split(',')[1] : undefined, text:this.extra})
+      this.extra = this.screenshotUrl = ''
+      this.ws.send(payload)
+      this.pending++
+      sent += payload.length
+    }
+    return sent
+  }
+
+  async screenshot() {
+    if (usePerceptionStore.getState().pausedAll) return false
+    if (!this.screenStream && !await this.enableScreen()) return false
+    for (let i=0; i<25; i++) {
+      this.captureFrameTick()
+      if (usePerceptionStore.getState().screen.previewUrl) return true
+      await new Promise(r=>setTimeout(r,80))
+    }
+    return false
   }
 
   private startTicker() {
@@ -176,21 +275,12 @@ class PerceptionManager {
     const store = usePerceptionStore.getState()
     if (store.pausedAll) return
 
-    const nowTs = Date.now()
     const timeLabel = formatTime()
 
     if (store.camera.active && this.cameraVideo) {
       const frame = this.grabJpeg(this.cameraVideo, 'camera', 640, 0.65)
       if (frame) {
-        const bytes = this.sendJson({
-          type: 'perception.frame',
-          channel: 'camera',
-          ts: nowTs,
-          mime: 'image/jpeg',
-          width: frame.width,
-          height: frame.height,
-          data: frame.base64,
-        })
+        const bytes = frame.base64.length
         store.patchCamera({
           framesSent: store.camera.framesSent + 1,
           bytesSent: store.camera.bytesSent + bytes,
@@ -203,15 +293,7 @@ class PerceptionManager {
     if (store.screen.active && this.screenVideo) {
       const frame = this.grabJpeg(this.screenVideo, 'screen', 1280, 0.6)
       if (frame) {
-        const bytes = this.sendJson({
-          type: 'perception.frame',
-          channel: 'screen',
-          ts: nowTs,
-          mime: 'image/jpeg',
-          width: frame.width,
-          height: frame.height,
-          data: frame.base64,
-        })
+        const bytes = frame.base64.length
         store.patchScreen({
           framesSent: store.screen.framesSent + 1,
           bytesSent: store.screen.bytesSent + bytes,
@@ -304,6 +386,12 @@ class PerceptionManager {
 
   async enableMic(): Promise<boolean> {
     const store = usePerceptionStore.getState()
+    if (store.mic.active || this.micStream) return true
+    if (store.mic.permission === 'requesting') return false
+    if (store.pausedAll) {
+      useAppStore.getState().pushToast({message:'感知已暂停，请在设置中恢复后再开麦',variant:'warn'})
+      return false
+    }
     if (!navigator.mediaDevices?.getUserMedia) {
       store.patchMic({ permission: 'error', lastError: '当前环境不支持麦克风接口' })
       return false
@@ -323,8 +411,11 @@ class PerceptionManager {
 
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       const ctx = new AudioCtx({ sampleRate: 16000 })
+      this.audioCtx = ctx
+      if (ctx.sampleRate !== 16000) throw new Error('浏览器不支持 16 kHz 采集')
+      await ctx.resume()
       const source = ctx.createMediaStreamSource(stream)
-      const processor = ctx.createScriptProcessor(4096, 1, 1)
+      const processor = ctx.createScriptProcessor(1024, 1, 1)
 
       let lastUiEmit = 0
       processor.onaudioprocess = (event) => {
@@ -341,29 +432,15 @@ class PerceptionManager {
         }
         const rms = Math.min(1, Math.sqrt(sumSq / floatData.length) * 3.2)
 
-        // Encode PCM16 chunk to base64
-        const bytesView = new Uint8Array(pcm16.buffer)
-        let bin = ''
-        for (let i = 0; i < bytesView.byteLength; i++) {
-          bin += String.fromCharCode(bytesView[i])
-        }
-        const b64 = btoa(bin)
-
-        const sentLen = this.sendJson({
-          type: 'perception.audio',
-          ts: Date.now(),
-          sample_rate: ctx.sampleRate || 16000,
-          format: 'pcm16',
-          data: b64,
-        })
+        const sentLen = this.feed(pcm16)
 
         const now = performance.now()
-        if (now - lastUiEmit > 90) {
+        if (sentLen || now - lastUiEmit > 90) {
           lastUiEmit = now
           s.patchMic({
             level: rms,
-            chunksSent: s.mic.chunksSent + 1,
-            framesSent: s.mic.framesSent + 1,
+            chunksSent: s.mic.chunksSent + Number(sentLen > 0),
+            framesSent: s.mic.framesSent + Number(sentLen > 0),
             bytesSent: s.mic.bytesSent + sentLen,
             lastSentAt: formatTime(),
           })
@@ -381,6 +458,7 @@ class PerceptionManager {
       this.ensureWs()
       return true
     } catch (err) {
+      this.disableMic()
       const msg = err instanceof Error ? err.message : '麦克风授权被拒绝'
       store.patchMic({
         permission: msg.toLowerCase().includes('denied') || msg.toLowerCase().includes('permission') ? 'denied' : 'error',
@@ -420,16 +498,18 @@ class PerceptionManager {
 
   private maybeCloseWs() {
     const s = usePerceptionStore.getState()
-    if (!s.camera.active && !s.screen.active && !s.mic.active) {
-      this.intentionalDisconnect = true
-      if (this.reconnectTimer) {
-        window.clearTimeout(this.reconnectTimer)
-        this.reconnectTimer = null
-      }
-      this.ws?.close()
-      this.ws = null
-      s.setWsConnected(false)
-    }
+    if (s.mic.active) return
+    const socket = this.ws
+    this.ws = null
+    this.boundary = new SpeechBoundary()
+    this.connectingAudio = []
+    this.compressed = false
+    if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({op:'cancel'}))
+    socket?.close()
+    this.filled = this.pending = this.playAt = this.styleRevision = this.lastConfirmed = 0
+    this.spokenId = this.extra = this.screenshotUrl = ''
+    s.setWsConnected(false)
+    if (socket) usePetStore.getState().setState('idle')
   }
 }
 

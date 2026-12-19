@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Check, EyeOff, Pencil, Plus, Search, Trash2, X } from 'lucide-react'
 import type { MemoryItem, MemoryLayer } from '../types'
 import { useMemoryStore } from '../stores/memoryStore'
 import { useAppStore } from '../stores/appStore'
+import { api } from '../lib/api'
 import { cn } from '../lib/utils'
 
 const COLUMNS: Array<{ layer: MemoryLayer; title: string; subtitle: string; dot: string }> = [
@@ -29,33 +30,45 @@ export function MemoryPage() {
   const [newLayer, setNewLayer] = useState<MemoryLayer>('semantic')
   const [showAdd, setShowAdd] = useState(false)
 
-  // Debounced backend vector search (falls back to instant client filter when offline)
+  const [saving, setSaving] = useState(false)
   useEffect(() => {
-    if (!query.trim()) return
     const t = window.setTimeout(() => {
       searchRemote(query)
     }, 320)
     return () => window.clearTimeout(t)
   }, [query, searchRemote])
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return items
-    return items.filter(
-      (m) =>
-        m.content.toLowerCase().includes(q) ||
-        m.source.toLowerCase().includes(q),
-    )
-  }, [items, query])
+  const consolidate = async () => {
+    setSaving(true)
+    try {
+      const result = await api.consolidate()
+      if (result.error) throw new Error('部分记忆整理失败')
+      await useMemoryStore.getState().hydrate()
+      pushToast({message:'新增 ' + result.create + ' 条，更新 ' + result.update + ' 条'})
+    } catch (err) {
+      pushToast({message:err instanceof Error ? err.message : '整理失败',variant:'warn'})
+    } finally { setSaving(false) }
+  }
+
+  const saveNew = async () => {
+    if (saving || !newContent.trim()) return
+    setSaving(true)
+    try {
+      if (!await addMemory(newLayer, newContent, '手动添加 · 本地库')) return
+      setNewContent('')
+      setShowAdd(false)
+      pushToast({message:'已写入记忆库',variant:'success'})
+    } finally { setSaving(false) }
+  }
 
   const startEdit = (m: MemoryItem) => {
     setEditingId(m.id)
     setEditDraft(m.content)
   }
 
-  const commitEdit = () => {
+  const commitEdit = async () => {
     if (editingId && editDraft.trim()) {
-      updateMemory(editingId, editDraft)
+      if (!await updateMemory(editingId, editDraft)) return
       pushToast({ message: '已更新记忆条目', variant: 'success' })
     }
     setEditingId(null)
@@ -65,12 +78,12 @@ export function MemoryPage() {
     const removed = deleteWithUndo(m.id)
     if (!removed) return
     pushToast({
-      message: `已删除记忆：「${m.content.slice(0, 18)}${m.content.length > 18 ? '…' : ''}」`,
+      message: `即将删除记忆：「${m.content.slice(0, 18)}${m.content.length > 18 ? '…' : ''}」`,
       variant: 'info',
       durationMs: 5000,
       undoLabel: '撤销',
       onUndo: () => {
-        undoDelete()
+        undoDelete(m.id)
       },
     })
   }
@@ -102,6 +115,10 @@ export function MemoryPage() {
               </button>
             )}
           </div>
+          <button type="button" disabled={saving} onClick={consolidate}
+            className="h-9 rounded-[10px] border border-border px-3 text-[12.5px] text-text-2 hover:bg-surface-2">
+            {saving ? '处理中…' : '从对话整理记忆'}
+          </button>
           <button
             type="button"
             onClick={() => setShowAdd((v) => !v)}
@@ -128,26 +145,14 @@ export function MemoryPage() {
           <input
             value={newContent}
             onChange={(e) => setNewContent(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && newContent.trim()) {
-                addMemory(newLayer, newContent, '手动添加 · 本地库')
-                setNewContent('')
-                setShowAdd(false)
-                pushToast({ message: '已写入本地记忆库', variant: 'success' })
-              }
-            }}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) saveNew() }}
             placeholder="输入想让它长期记住的一句话…"
             className="h-9 min-w-[200px] flex-1 rounded-lg border border-border bg-bg px-3 text-[13px] text-text-1 placeholder:text-text-3 focus:border-primary/60 focus:outline-none"
           />
           <button
             type="button"
-            onClick={() => {
-              if (!newContent.trim()) return
-              addMemory(newLayer, newContent, '手动添加 · 本地库')
-              setNewContent('')
-              setShowAdd(false)
-              pushToast({ message: '已写入本地记忆库', variant: 'success' })
-            }}
+            disabled={saving}
+            onClick={saveNew}
             className="h-9 rounded-lg bg-accent px-3.5 text-[12.5px] font-semibold text-[#061314]"
           >
             写入
@@ -158,7 +163,7 @@ export function MemoryPage() {
       {/* 3 columns: Semantic / Episodic / Persona */}
       <div className="grid gap-4 lg:grid-cols-3">
         {COLUMNS.map((col) => {
-          const list = filtered.filter((m) => m.layer === col.layer)
+          const list = items.filter((m) => m.layer === col.layer)
           return (
             <section key={col.layer} className="flex flex-col gap-2.5">
               <div className="flex items-center justify-between px-1">
@@ -235,12 +240,7 @@ export function MemoryPage() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                toggleMuted(m.id)
-                                pushToast({
-                                  message: m.muted ? '已恢复记忆权重' : '已标记为不重要',
-                                })
-                              }}
+                              onClick={() => toggleMuted(m.id)}
                               title={m.muted ? '恢复权重' : '标记为不重要'}
                               className="rounded p-1 text-text-2 hover:bg-white/[0.08] hover:text-text-1"
                             >

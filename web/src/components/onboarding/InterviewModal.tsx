@@ -49,9 +49,13 @@ export function InterviewModal({ persona, onCloseToDeck, onReject, onHire }: Int
     setInput('')
     setMessages((prev) => [...prev, { role: 'user', text: q }])
     setAsking(true)
-    const reply = await api.sendInterviewMessage(persona, q, presetKey)
-    setAsking(false)
-    setMessages((prev) => [...prev, { role: 'bot', text: reply }])
+    try {
+      const reply = await api.sendInterviewMessage(persona, q, presetKey)
+      setMessages((prev) => [...prev, { role: 'bot', text: reply }])
+    } catch (err) {
+      setInput(q)
+      setMessages(prev => [...prev, { role: 'bot', text: '调用失败 · ' + (err instanceof Error ? err.message : '无法连接模型') }])
+    } finally { setAsking(false) }
   }
 
   return (

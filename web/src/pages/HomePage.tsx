@@ -10,12 +10,11 @@ import { greetingByHour } from '../lib/utils'
 export function HomePage() {
   const hired = useAppStore((s) => s.hiredPersona)
   const prefs = useAppStore((s) => s.prefs)
-  const savedMinutes = useAppStore((s) => s.savedMinutesToday)
   const setRoute = useAppStore((s) => s.setRoute)
 
   const tasks = useTasksStore((s) => s.items)
   const addedToday = useMemoryStore((s) => s.addedToday)
-  const outboundCount = usePrivacyStore((s) => s.audits.filter((a) => a.status === 'masked').length)
+  const outboundCount = usePrivacyStore((s) => s.audits.length)
   const sendUserMessage = useSessionStore((s) => s.sendUserMessage)
 
   const [input, setInput] = useState('')
@@ -146,7 +145,7 @@ export function HomePage() {
           <div className="flex items-center justify-between text-[12px] text-text-2">
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="h-3.5 w-3.5 text-warn" strokeWidth={1.75} />
-              今日出网
+              近期外派审计
             </span>
             <ArrowUpRight className="h-3.5 w-3.5 text-text-3 opacity-0 transition-opacity group-hover:opacity-100" />
           </div>
@@ -155,7 +154,7 @@ export function HomePage() {
               {outboundCount}
               <span className="ml-1 text-[13px] font-normal text-text-3">次</span>
             </span>
-            <span className="text-[11px] text-warn/90">查看脱敏对照</span>
+            <span className="text-[11px] text-warn/90">查看审计记录</span>
           </div>
         </button>
 
@@ -167,13 +166,13 @@ export function HomePage() {
           <div className="flex items-center justify-between text-[12px] text-text-2">
             <span className="inline-flex items-center gap-1.5">
               <Clock className="h-3.5 w-3.5 text-primary" strokeWidth={1.75} />
-              省下的时间
+              已完成任务
             </span>
             <ArrowUpRight className="h-3.5 w-3.5 text-text-3 opacity-0 transition-opacity group-hover:opacity-100" />
           </div>
           <div className="mt-3 text-[26px] font-semibold tracking-tight text-text-1 tabular-nums">
-            {savedMinutes}
-            <span className="ml-1 text-[13px] font-normal text-text-3">分钟</span>
+            {tasks.filter(t => t.status === 'done').length}
+            <span className="ml-1 text-[13px] font-normal text-text-3">项</span>
           </div>
         </button>
       </section>

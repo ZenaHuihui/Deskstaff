@@ -1,7 +1,6 @@
 import { create } from 'zustand'
 import type { TaskItem, TaskStatus } from '../types'
-import { INITIAL_TASKS } from '../data/mockData'
-import { uid } from '../lib/utils'
+import { useAppStore } from './appStore'
 import { api } from '../lib/api'
 
 /**
@@ -31,45 +30,37 @@ interface TasksStoreState {
     to: TaskStatus,
     blockedReason?: string,
   ) => { ok: boolean; reason?: string }
-  updateTaskStep: (id: string, step: string) => void
   removeTask: (id: string) => void
 }
 
+let revision = 0
+
 export const useTasksStore = create<TasksStoreState>((set, get) => ({
-  items: INITIAL_TASKS,
+  items: [],
 
   hydrate: async () => {
+    const request = ++revision
     const remote = await api.getTasks()
-    if (remote && remote.length > 0) {
+    if (remote && request === revision) {
       set({ items: remote })
     }
   },
 
-  addTask: (title, status = 'draft', step = '待拆解执行步骤') => {
+  addTask: async (title, status = 'draft', step = '待拆解执行步骤') => {
     const t = title.trim()
     if (!t) return
-    const item: TaskItem = {
-      id: uid('task'),
-      title: t,
-      status,
-      step,
-      dueLabel: '今日',
-      priority: 'normal',
-      updatedAt: '刚刚',
+    const item = await api.createTask({title:t, status, step})
+    if (!item) {
+      useAppStore.getState().pushToast({message:'任务写入失败',variant:'warn'})
+      return
     }
-    set((s) => ({ items: [item, ...s.items] }))
-    api.createTask({ title: t, status, step }).then((saved) => {
-      if (saved?.id) {
-        set((s) => ({
-          items: s.items.map((x) => (x.id === item.id ? { ...x, ...saved } : x)),
-        }))
-      }
-    }).catch(() => {})
+    await get().hydrate()
+    useAppStore.getState().pushToast({message:'已创建任务',variant:'success'})
   },
 
   moveTask: (id, to, blockedReason) => {
     const current = get().items.find((t) => t.id === id)
-    if (!current) return { ok: false, reason: '任务不存在' }
+    if (!current || current.managed) return { ok: false, reason: '任务不存在' }
     const check = isLegalTransition(current.status, to)
     if (!check.ok) return check
     if (to === 'blocked' && !blockedReason?.trim()) {
@@ -88,9 +79,9 @@ export const useTasksStore = create<TasksStoreState>((set, get) => ({
           : t,
       ),
     }))
-    // Sync to backend; only revert if backend explicitly rejects transition
     api.patchTask(id, { status: to, blockedReason }).then((res) => {
-      if (res.reached && !res.ok) {
+      if (!res.ok) {
+        useAppStore.getState().pushToast({message:'任务状态更新失败',variant:'warn'})
         set((s) => ({
           items: s.items.map((t) => (t.id === id ? prevSnapshot : t)),
         }))
@@ -99,10 +90,8 @@ export const useTasksStore = create<TasksStoreState>((set, get) => ({
     return { ok: true }
   },
 
-  updateTaskStep: (id, step) =>
-    set((s) => ({
-      items: s.items.map((t) => (t.id === id ? { ...t, step, updatedAt: '刚刚' } : t)),
-    })),
-
-  removeTask: (id) => set((s) => ({ items: s.items.filter((t) => t.id !== id) })),
+  removeTask: async (id) => {
+    if (await api.deleteTask(id)) await get().hydrate()
+    else useAppStore.getState().pushToast({message:'任务删除失败',variant:'warn'})
+  },
 }))

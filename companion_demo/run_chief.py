@@ -91,12 +91,15 @@ def main():
     print(f"  控制台   : {url}")
     print(f"  传统页   : http://{display_host}:{actual_port}/")
     print(f"  主模型   : {status['model']['provider']} · {status['model']['display_name']}")
-    if status["model"]["provider"] != "mock":
+    if realtime.get("api_key_required") is False:
+        print(f"            adapter={realtime['adapter']} endpoint={realtime['endpoint']}")
+    elif status["model"]["provider"] != "mock":
         print(f"            adapter={realtime.get('adapter')} model={realtime.get('model')} "
               f"api_key={'已配置(' + str(realtime.get('api_key_source')) + ')' if realtime.get('api_key_configured') else '未配置'}")
+    key_status = "无需" if not embedding.get("api_key_required", True) else ("已配置" if embedding.get("api_key_configured") else "未配置")
     print(f"  Embedding: {embedding.get('provider')} · {embedding.get('model')} · mode={embedding.get('mode')} "
-          f"api_key={'已配置' if embedding.get('api_key_configured', True) else '未配置'}")
-    print(f"  人格     : {status['persona']['active_id']}（{status['persona']['engine']} 提示词人格）")
+          f"api_key={key_status}")
+    print(f"  人格     : {status['persona']['active_id']}（{status['persona']['engine']}）")
     for warning in status.get("warnings") or []:
         print(f"  ! 提示   : {warning}")
     print("  按 Ctrl+C 结束服务")

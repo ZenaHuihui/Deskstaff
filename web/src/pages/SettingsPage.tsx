@@ -20,6 +20,8 @@ const SKINS: Array<{ id: BuiltinSkin; name: string; primary: string; accent: str
 export function SettingsPage() {
   const skin = useAppStore((s) => s.skin)
   const setSkin = useAppStore((s) => s.setSkin)
+  const ttft = useSessionStore(s => s.lastTtftMs)
+  const total = useSessionStore(s => s.lastTotalMs)
   const health = useAppStore((s) => s.health)
   const prefs = useAppStore((s) => s.prefs)
   const updatePrefs = useAppStore((s) => s.updatePrefs)
@@ -68,8 +70,8 @@ export function SettingsPage() {
             </div>
           </div>
           <div className="text-right text-[12px] text-text-2 tabular-nums">
-            <div>VRAM {health.vramUsedGb} / {health.vramTotalGb} GB</div>
-            <div className="text-text-3">TTFT {health.ttftMs}ms · E2E {health.e2eMs}ms</div>
+            <div>最近一轮文字对话</div>
+            <div className="text-text-3">{ttft ? '首字 ' + ttft + 'ms · 总计 ' + total + 'ms' : '暂无耗时记录'}</div>
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-[13px]">

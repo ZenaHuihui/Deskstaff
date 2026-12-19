@@ -70,7 +70,7 @@ const defaultWsUrl = () => {
 }
 
 export const usePerceptionStore = create<PerceptionStoreState>((set) => ({
-  sourceMode: 'backend',
+  sourceMode: 'browser',
   backendConnected: false,
   backendPlatform: null,
   backendLoading: false,

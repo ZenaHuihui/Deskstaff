@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { AuditRecord, NetworkPolicy } from '../types'
-import { INITIAL_AUDITS } from '../data/mockData'
+import { useAppStore } from './appStore'
 import { formatTime, uid } from '../lib/utils'
 import { api } from '../lib/api'
 
@@ -19,20 +19,20 @@ interface PrivacyStoreState {
 }
 
 export const usePrivacyStore = create<PrivacyStoreState>((set) => ({
-  audits: INITIAL_AUDITS,
-  selectedAuditId: INITIAL_AUDITS[0].id,
+  audits: [],
+  selectedAuditId: null,
   policy: 'ask',
-  localMappingTotal: 27,
+  localMappingTotal: 0,
 
   hydrate: async () => {
     const [remoteAudits, remotePolicy] = await Promise.all([
       api.getPrivacyAudit(50),
       api.getPolicy(),
     ])
-    if (remoteAudits && remoteAudits.length > 0) {
+    if (remoteAudits) {
       set({
         audits: remoteAudits,
-        selectedAuditId: remoteAudits[0].id,
+        selectedAuditId: remoteAudits[0]?.id ?? null,
         localMappingTotal: remoteAudits.reduce((sum, a) => sum + (a.mappings?.length || 0), 0),
       })
     }
@@ -51,9 +51,9 @@ export const usePrivacyStore = create<PrivacyStoreState>((set) => ({
 
   selectAudit: (selectedAuditId) => set({ selectedAuditId }),
 
-  setPolicy: (policy) => {
-    set({ policy })
-    api.patchPolicy(policy).catch(() => {})
+  setPolicy: async (policy) => {
+    if (await api.patchPolicy(policy)) set({ policy })
+    else useAppStore.getState().pushToast({message:'策略保存失败',variant:'warn'})
   },
 
   clearMapping: (auditId) => {

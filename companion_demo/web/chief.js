@@ -48,9 +48,9 @@ const MEMORY_TYPE = { semantic: ['语义', 'blue'], episodic: ['情景', 'purple
 const TAB_INFO = {
   chat: ['对话与任务', '实时对话 / 立项分流 / 审批与外部委派'],
   tasks: ['任务与审批', '显式任务状态机 · 出站知情同意 · 外部任务生命周期 · 结果隔离区'],
-  personas: ['人格试聘', '提示词人格（Persona Vector 预留）· 独立试聘会话 · 可用即录用，不用即销毁'],
+  personas: ['人格试聘', '独立试聘会话 · 试聊后可录用或删除'],
   a2a: ['A2A 连接', 'A2A v1.0 · Agent Card · Egress Gate · ExternalJob · 哈希链审计'],
-  knowledge: ['记忆与模型', '远程 MiniCPM-o-4.5-Realtime · 远程 Embedding（本地契约兼容）· 长期记忆'],
+  knowledge: ['记忆与模型', '模型连接 · 向量检索 · 长期记忆'],
 };
 
 const state = {
@@ -126,7 +126,7 @@ function renderStatus() {
   modelPill.title = isMock ? '本地 Mock 模型（零 Key）' : ('adapter=' + (rt.adapter || '') + ' · endpoint=' + (rt.endpoint || '') + ' · key=' + (rt.api_key_source || ''));
 
   const embPill = $('#pill-embed');
-  const embOk = !emb.is_fallback && emb.api_key_configured !== false;
+  const embOk = !emb.is_fallback && (!emb.api_key_required || emb.api_key_configured !== false);
   embPill.textContent = 'Embedding ' + (emb.model || '—');
   embPill.className = 'pill ' + (embOk ? 'ok' : (emb.is_fallback ? 'warn' : 'err'));
   embPill.title = 'provider=' + (emb.provider || '') + ' · mode=' + (emb.mode || '') + ' · dim=' + (emb.dimension || 0);
@@ -136,6 +136,7 @@ function renderStatus() {
   pPill.className = 'pill ok';
 
   $('#side-model').textContent = isMock ? 'Mock 模型' : (rt.model || m.provider || '—');
+  $('#side-engine').textContent = st.persona?.engine === 'vector' ? '五维向量 · 第 24 层' : '提示词';
   $('#side-embed').textContent = (emb.model || '—').split('/').pop();
   $('#side-persona').textContent = persona ? persona.name + ' · ' + persona.archetype : '—';
 
@@ -168,11 +169,19 @@ function renderModelStatus() {
   box.appendChild(kvRow('Adapter', rt.adapter));
   box.appendChild(kvRow('Model', rt.model));
   box.appendChild(kvRow('Endpoint', rt.endpoint, 'small'));
-  box.appendChild(kvRow('API Key', rt.api_key_configured ? '已配置（' + (rt.api_key_source || 'env') + '）' : '未配置', rt.api_key_configured ? '' : 'error-text'));
-  box.appendChild(kvRow('API Key 环境变量', rt.api_key_env || 'MAP_API_KEY'));
-  box.appendChild(kvRow('人格引擎', state.status.persona.engine + '（提示词）'));
-  const note = h('p', { class: 'muted', style: 'margin:8px 0 0' }, '说明：远程 MiniCPM-o-4.5-Realtime 走 MAP WebSocket chat 模式（session.init → input.append → response.delta → response.done）；API Key 仅在进程内解析，不写入数据库、日志或页面。');
-  box.appendChild(note);
+  if (rt.api_key_required === false) {
+    box.appendChild(kvRow('连接', '本机端口 · 无需 API Key'));
+  } else {
+    box.appendChild(kvRow('API Key', rt.api_key_configured ? '已配置（' + (rt.api_key_source || 'env') + '）' : '未配置', rt.api_key_configured ? '' : 'error-text'));
+    box.appendChild(kvRow('API Key 环境变量', rt.api_key_env || 'MAP_API_KEY'));
+  }
+  box.appendChild(kvRow('人格引擎', $('#side-engine').textContent));
+  if (rt.stream_url) {
+    box.appendChild(kvRow('SSE', rt.stream_url, 'small'));
+    box.appendChild(h('p', { class: 'muted' }, '短文本使用 HTTP 流式接口，长文本和图片通过 WebSocket 分块提交。'));
+  } else if (m.provider === 'minicpm_realtime') {
+    box.appendChild(h('p', { class: 'muted' }, '远程 MiniCPM 通过 MAP WebSocket 的 chat 模式调用。'));
+  }
 }
 
 function renderEmbeddingStatus() {
@@ -185,7 +194,7 @@ function renderEmbeddingStatus() {
   box.appendChild(kvRow('模型', emb.model));
   box.appendChild(kvRow('Endpoint', emb.endpoint, 'small'));
   box.appendChild(kvRow('向量维度', emb.dimension || vs.dimension || '自动'));
-  box.appendChild(kvRow('API Key', emb.is_fallback ? '本地兜底（不需要）' : (emb.api_key_configured ? '已配置' : '未配置（' + (emb.api_key_env || 'EMBEDDING_API_KEY') + '）')));
+  box.appendChild(kvRow('API Key', emb.api_key_required === false ? '无需配置' : (emb.api_key_configured ? '已配置' : '未配置（' + (emb.api_key_env || 'EMBEDDING_API_KEY') + '）')));
   box.appendChild(kvRow('向量索引', (vs.indexed_vectors ?? 0) + ' / ' + (vs.total_memories ?? 0) + ' 条 · ' + (vs.provider || '')));
   box.appendChild(kvRow('空间签名', shortHash(emb.signature || '', 34), 'small'));
   const probeBox = $('#probe-result');
@@ -202,6 +211,16 @@ function renderEmbeddingStatus() {
 function renderEmbeddingCatalog() {
   const box = $('#embedding-catalog'); if (!box || !state.status) return;
   clear(box);
+  if (state.status.model?.provider === 'hackson' && state.status.embedding?.model === 'Qwen3-Embedding-0.6B') {
+    for (const [title, detail] of [
+      ['独立嵌入服务', 'N1X 上的 Qwen3 通过本机 8001 端口提供向量。每条输入最多处理 2048 个 token。'],
+      ['记忆如何保存', '点击「离线整理记忆」，由 MiniCPM 提取本轮主会话中的长期信息。Qwen3 将记忆编码为 1024 维向量，保存在 Mac 本地。'],
+      ['对话如何使用记忆', '主会话按语义相关度、重要度和时间检索最多 3 条记忆。可在对话旁查看本次命中的内容。试聘会话独立。']
+    ]) {
+      box.appendChild(h('div', { class: 'catalog-card' }, h('b', null, title), h('div', null, detail)));
+    }
+    return;
+  }
   const catalog = state.status.embedding_catalog || [];
   catalog.forEach(item => {
     box.appendChild(h('div', { class: 'catalog-card' },
@@ -219,6 +238,13 @@ function renderEmbeddingCatalog() {
 }
 
 /* ------------------------------------------------------------------- chat */
+function describePersona(p) {
+  const v = p.personality;
+  if (!v) return '提示词人格';
+  return '第 24 层向量 · 开放 ' + v.openness + ' · 尽责 ' + v.conscientiousness +
+    ' · 外向 ' + v.extraversion + ' · 宜人 ' + v.agreeableness + ' · 情绪稳定 ' + v.emotional_stability;
+}
+
 function renderChatPersona() {
   const box = $('#chat-persona-card'); if (!box) return;
   clear(box);
@@ -228,7 +254,7 @@ function renderChatPersona() {
   if (!p) { box.textContent = '—'; return; }
   box.appendChild(h('div', null, h('b', null, p.name), ' · ' + p.mbti + ' · ' + p.archetype));
   box.appendChild(h('div', { style: 'margin-top:4px' }, '“' + p.tagline + '”'));
-  box.appendChild(h('div', { class: 'muted', style: 'margin-top:6px' }, '引擎：提示词人格（' + (p.persona_engine || 'prompt') + '）· Persona Vector 预留'));
+  box.appendChild(h('div', { class: 'muted', style: 'margin-top:6px' }, describePersona(p)));
 }
 
 function renderIntent() {
@@ -243,6 +269,11 @@ function renderIntent() {
   box.appendChild(h('div', { class: 'kv' }, h('span', null, '来源'), h('b', null, intent.source || '—')));
   box.appendChild(h('div', { class: 'kv' }, h('span', null, '理由'), h('b', null, intent.reason || '—')));
   if (intent.objective) box.appendChild(h('div', { class: 'muted', style: 'margin-top:6px' }, '目标：' + intent.objective));
+  const info = state.lastInference;
+  if (info) {
+    box.appendChild(h('div', { class: 'muted' }, '模型首字 ' + info.first_text_ms +
+      ' ms · 向量注入 ' + info.injection_steps + ' 次'));
+  }
   const hits = state.lastHits || [];
   if (hits.length) {
     const wrap = h('div', { style: 'margin-top:8px' }, h('div', { class: 'muted' }, '命中长期记忆：'));
@@ -284,6 +315,36 @@ async function loadMainMessages() {
   renderChat();
 }
 
+async function streamChat(payload, onText) {
+  const response = await fetch('/api/chief/chat/stream', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+  });
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(error.error?.message || 'HTTP ' + response.status);
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error('推理连接提前关闭');
+      buffer += value;
+      const events = buffer.split('\n\n');
+      buffer = events.pop();
+      for (const event of events) {
+        if (!event.startsWith('data: ')) continue;
+        const item = JSON.parse(event.slice(6));
+        if (item.event === 'error') throw new Error(item.message);
+        if (item.event === 'delta') onText(item.text);
+        if (item.event === 'done') return item;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function sendMainChat(ev) {
   if (ev) ev.preventDefault();
   if (state.busy.chat) return;
@@ -303,7 +364,15 @@ async function sendMainChat(ev) {
     const force = $('#chat-channel').value || undefined;
     const payload = { message: text };
     if (force) payload.force_channel = force;
-    const res = await api('POST', '/api/chief/chat', payload);
+    let partial = '';
+    const res = await streamChat(payload, delta => {
+      partial += delta;
+      const bubble = $('.bubble', typing);
+      bubble.textContent = partial;
+      bubble.classList.remove('muted');
+      $('#chat-messages').scrollTop = $('#chat-messages').scrollHeight;
+    });
+    state.lastInference = res.inference || null;
     state.lastIntent = res.intent || null;
     state.lastHits = res.memories || [];
     if (res.task) {
@@ -317,6 +386,7 @@ async function sendMainChat(ev) {
     await loadMainMessages();
     scheduleRefresh('status');
   } catch (err) {
+    if (!input.value) input.value = text;
     toast('发送失败：' + err.message, 'err');
     try { await loadMainMessages(); } catch (_) { /* ignore */ }
   } finally {
@@ -540,7 +610,7 @@ function renderPersonaView() {
   const banner = $('#persona-active-banner'); if (!banner) return;
   clear(banner);
   const active = state.personas.find(p => p.active);
-  const engineNote = state.status?.persona?.engine_note || 'Demo 阶段人格通过提示词注入；Persona Vector 接口已预留。';
+  const engineNote = state.status?.persona?.engine_note || '等待加载人格配置';
   banner.appendChild(h('div', { style: 'display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center' },
     h('div', null,
       h('h3', null, active ? '当前幕僚：' + active.name + '（' + active.archetype + ' · ' + active.mbti + '）' : '尚未选择人格'),
@@ -559,7 +629,7 @@ function renderPersonaView() {
       h('div', { class: 'persona-block' }, h('b', null, '如实短板：'), (p.shortcomings || []).join('；')),
       h('div', { class: 'persona-block' }, h('b', null, '风格样本：'), h('ul', null, (p.style_samples || []).slice(0, 2).map(s => h('li', null, s)))),
       h('div', { class: 'persona-block' }, h('b', null, '工具白名单：'), h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;margin-top:4px' }, (p.tool_allowlist || []).map(t => chip(t, 'gray')))),
-      h('div', { class: 'muted' }, '人格实现：提示词（' + (p.persona_engine || 'prompt') + '）· vector_id=' + (p.persona_vector_id || '未启用')),
+      h('div', { class: 'muted' }, describePersona(p)),
       h('div', { class: 'persona-actions' },
         h('button', { class: 'btn small', type: 'button', disabled: p.active, onclick: () => setActivePersona(p.id) }, p.active ? '已启用' : '设为当前'),
         h('button', { class: 'btn primary small', type: 'button', onclick: () => startTrial(p.id) }, '发起试聘')));

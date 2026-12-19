@@ -6,6 +6,8 @@ import queue
 import re
 from urllib.parse import parse_qs
 
+from . import dashboard
+from .hackson_model import ModelBusy
 from .memory_service import MemoryBackendError
 
 TASK_ID_RE = re.compile(r"^/api/chief/tasks/([A-Za-z0-9_\-]+)$")
@@ -48,6 +50,39 @@ def _serve_chief_sse(handler, chief):
         pass
     finally:
         hub.unsubscribe(subscriber)
+
+
+def _chat_stream(handler, chief, **kwargs):
+    """Only the requesting client receives this conversation's text."""
+    started = False
+
+    def emit(event, **fields):
+        nonlocal started
+        if not started:
+            handler.close_connection = True
+            handler.send_response(200)
+            handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("Connection", "close")
+            handler.send_header("X-Accel-Buffering", "no")
+            handler.end_headers()
+            started = True
+        data = json.dumps({"event": event, **fields}, ensure_ascii=False)
+        handler.wfile.write(f"data: {data}\n\n".encode())
+        handler.wfile.flush()
+
+    try:
+        result = chief.chat(**kwargs, on_delta=lambda text: emit("delta", text=text))
+        emit("done", **result)
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        return
+    except Exception:
+        if not started:
+            raise
+        try:
+            emit("error", message="本轮推理中断")
+        except OSError:
+            pass
 
 
 def _bootstrap(chief) -> dict:
@@ -109,6 +144,11 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
         return False
 
     try:
+        if path.startswith("/api/chief/dashboard/"):
+            body = handler._read_json() if method in ("POST", "PATCH") else {}
+            result = dashboard.handle(chief, method, path.removeprefix("/api/chief/dashboard"), query, body)
+            handler._send_json(200, result)
+            return True
         # ------------------------------------------------------------ GET
         if method == "GET":
             if path == "/api/chief/stream":
@@ -116,13 +156,16 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
                 return True
             if path == "/api/chief/health":
                 status = chief.system_status()
+                embedder = chief.memory.embedder
+                embedding_ready = (embedder.service_ready() if hasattr(embedder, "service_ready")
+                                   else not status["embedding"].get("is_fallback", True))
                 handler._send_json(200, {
                     "ok": True, "service": "chief-of-staff-demo", "version": "3.0.0",
                     "model_provider": status["model"]["provider"],
                     "model_adapter": status["model"]["realtime"].get("adapter"),
                     "embedding_provider": status["embedding"].get("provider"),
                     "embedding_model": status["embedding"].get("model"),
-                    "embedding_ready": bool(status["embedding"].get("api_key_configured", True)) and not bool(status["embedding"].get("is_fallback")),
+                    "embedding_ready": embedding_ready,
                     "active_persona": status["persona"]["active_id"],
                     "counts": status["counts"],
                     "subscribers": chief.hub.subscriber_count(),
@@ -203,13 +246,21 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
             return True
 
         # ------------------------------------------------------------ POST etc.
-        if path == "/api/chief/chat":
+        if path in {"/api/chief/chat", "/api/chief/chat/stream"}:
             data = handler._read_json()
             message = data.get("message")
             if not isinstance(message, str):
                 raise ValueError("message 必须是字符串")
-            result = chief.chat(message, session_id=data.get("session_id"), force_channel=data.get("force_channel"))
-            handler._send_json(200, result)
+            if "personality" in data and not isinstance(data["personality"], dict):
+                raise ValueError("personality 必须是完整的五维对象")
+            options = dict(message=message, session_id=data.get("session_id"),
+                           force_channel=data.get("force_channel"), personality=data.get("personality"))
+            if "image" in data:
+                options["image"] = data["image"]
+            if path.endswith("/stream"):
+                _chat_stream(handler, chief, **options)
+            else:
+                handler._send_json(200, chief.chat(**options))
             return True
         if path == "/api/chief/personas/active":
             data = handler._read_json()
@@ -289,6 +340,9 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
         return True
     except MemoryBackendError as exc:
         handler._safe_error(503, str(exc), "memory_backend_unavailable")
+        return True
+    except ModelBusy as exc:
+        handler._safe_error(409, str(exc), "model_busy")
         return True
     except RuntimeError as exc:
         handler._safe_error(502, str(exc), "upstream_error")

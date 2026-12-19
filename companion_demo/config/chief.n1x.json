@@ -1,0 +1,27 @@
+{
+  "server": {"host":"127.0.0.1", "port":8788, "open_browser":false},
+  "model": {
+    "provider":"hackson",
+    "display_name":"MiniCPM-o 4.5 · N1X",
+    "realtime":{"ws_url":"ws://127.0.0.1:8765/ws", "stream_url":"http://127.0.0.1:8766/v1/stream", "timeout_seconds":60},
+    "offline":{"ws_url":"ws://127.0.0.1:8765/ws", "stream_url":"http://127.0.0.1:8766/v1/stream", "timeout_seconds":90},
+    "profiles":{
+      "linyan":{"openness":0.7,"conscientiousness":0.9,"extraversion":0.35,"agreeableness":0.65,"emotional_stability":0.9},
+      "adou":{"openness":0.9,"conscientiousness":0.6,"extraversion":0.9,"agreeableness":0.8,"emotional_stability":0.8},
+      "chenmo":{"openness":0.7,"conscientiousness":0.8,"extraversion":0.45,"agreeableness":0.95,"emotional_stability":0.9}
+    }
+  },
+  "agent":{"persona":""},
+  "memory":{
+    "embedding":{
+      "provider":"local_openai", "base_url":"http://127.0.0.1:8001/v1",
+      "model":"Qwen3-Embedding-0.6B", "dimension":1024,
+      "use_api_key":false, "probe_loopback":true, "timeout_seconds":20, "batch_size":8, "max_retries":0,
+      "query_instruction":"Given a question, retrieve personal memories relevant to answering it."
+    },
+    "extraction":{"provider":"reuse_offline"},
+    "retrieval":{"min_score":0.35,"min_cosine":0.35,"max_context_chars":800}
+  },
+  "chief":{"seed_memories":false, "data_dir":"data/chief/n1x"},
+  "storage":{"db_path":"data/chief-n1x.db"}
+}

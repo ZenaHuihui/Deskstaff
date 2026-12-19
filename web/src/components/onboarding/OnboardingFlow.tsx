@@ -25,7 +25,7 @@ export function OnboardingFlow() {
           </div>
           <span className="text-[14px] font-semibold tracking-tight text-text-1">Deskstaff</span>
           <span className="hidden rounded-full border border-border bg-surface px-2 py-0.5 text-[10.5px] text-text-3 sm:inline">
-            本地 12B · 端云协同
+            MiniCPM-o 4.5 · N1X
           </span>
         </div>
 

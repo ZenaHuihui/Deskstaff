@@ -15,17 +15,12 @@ import type {
 } from '../types'
 import { PERSONA_RESUMES } from '../data/resumes'
 
-/**
- * Deskstaff REST API adapter — Aligned with docs/frontend-design.md §7.2
- * Automatically falls back cleanly when backend is not yet connected.
- */
-const API_BASE = ''
-
-async function request<T>(path: string, init?: RequestInit, timeoutMs = 1800): Promise<T | null> {
+const API_BASE = '/api/chief/dashboard'
+async function request<T>(path: string, init?: RequestInit, timeoutMs = 45000): Promise<T | null> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const resp = await fetch(`${API_BASE}${path}`, {
+    const resp = await fetch(path.startsWith('/api/permissions') ? path : API_BASE + path.slice(4), {
       ...init,
       signal: controller.signal,
       headers: {
@@ -44,79 +39,47 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 1800): P
 
 export const api = {
   async getHealth(): Promise<HealthInfo> {
-    const data = await request<Partial<HealthInfo>>('/api/health', { method: 'GET' }, 1200)
-    if (data && data.ok) {
-      return {
-        ok: true,
-        mode: 'live',
-        model: data.model || 'MiniCPM-o 12B',
-        engine: data.engine || 'llama.cpp (INT4)',
-        vramUsedGb: data.vramUsedGb ?? 7.8,
-        vramTotalGb: data.vramTotalGb ?? 16,
-        ttftMs: data.ttftMs ?? 380,
-        e2eMs: data.e2eMs ?? 1120,
-        wsConnected: true,
-        petConnected: data.petConnected ?? true,
-      }
-    }
+    const health = await fetch('/api/chief/health').then(r => r.ok ? r.json() : null).catch(() => null)
+    const live = health?.ok && health.model_provider === 'hackson'
     return {
-      ok: true,
-      mode: 'mock',
-      model: 'MiniCPM-o 12B',
-      engine: '本地模拟 · 待接后端',
-      vramUsedGb: 7.4,
-      vramTotalGb: 16,
-      ttftMs: 420,
-      e2eMs: 1180,
-      wsConnected: false,
-      petConnected: true,
+      ok: !!live, mode: live ? 'live' : 'offline',
+      model: live ? 'MiniCPM-o 4.5' : '后端未连接',
+      engine: live ? 'N1X · ' + (health.embedding_ready ? 'Qwen3 检索就绪' : '检索不可用') : '请检查本机服务',
+      vramUsedGb: 0, vramTotalGb: 0, ttftMs: 0, e2eMs: 0,
+      wsConnected: false, petConnected: false,
     }
   },
 
   async getPersonas(): Promise<Persona[]> {
-    const data = await request<{ items?: Persona[] }>('/api/personas')
-    return data?.items?.length ? data.items : PERSONA_RESUMES
+    return PERSONA_RESUMES
   },
 
-  /**
-   * 关键初始化接口：录用时把选中候选人的人格特征向量、风格设定与招聘需求一并传给后端。
-   * 后端可据此初始化 Persona Vector / Soft Prefix 并唤醒本地桌面挂件进程。
-   */
   async hirePersona(
     persona: Persona,
     brief: HiringBrief,
     prefs?: FirstRunPrefs,
-  ): Promise<{ ok: boolean; mode: 'live' | 'mock'; staff_id: string }> {
+  ): Promise<{ ok: boolean; mode: 'live' | 'offline'; staff_id: string }> {
     const payload = {
       staff_id: persona.id,
       name: persona.name,
-      english_name: persona.englishName,
-      mbti: persona.mbti,
-      category: persona.category,
-      personality_type: persona.personalityType,
       traits_vector: persona.traits,
-      work_style: persona.workStyle,
-      specialties: persona.specialties,
-      quirk: persona.quirk,
-      tone_presets: persona.tones,
       hiring_brief: brief,
       preferences: prefs || null,
-      launch_pet: true,
     }
     const res = await request<{ ok?: boolean; staff_id?: string }>(
       `/api/personas/${encodeURIComponent(persona.id)}/hire`,
       { method: 'POST', body: JSON.stringify(payload) },
-      2400,
+      8000,
     )
     if (res?.ok) {
       return { ok: true, mode: 'live', staff_id: res.staff_id || persona.id }
     }
-    return { ok: true, mode: 'mock', staff_id: persona.id }
+    return { ok: false, mode: 'offline', staff_id: persona.id }
   },
 
   async rejectPersona(personaId: string): Promise<{ ok: boolean }> {
-    await request(`/api/personas/${encodeURIComponent(personaId)}/reject`, { method: 'POST' })
-    return { ok: true }
+    const result = await request<{ok:boolean}>(`/api/personas/${encodeURIComponent(personaId)}/reject`, {method:'POST'})
+    return {ok: !!result?.ok}
   },
 
   async updatePersonaTraits(
@@ -149,7 +112,7 @@ export const api = {
     patch: Partial<TaskItem>,
   ): Promise<{ reached: boolean; ok: boolean; reason?: string }> {
     try {
-      const resp = await fetch(`/api/tasks/${encodeURIComponent(id)}`, {
+      const resp = await fetch(`${API_BASE}/tasks/${encodeURIComponent(id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
@@ -261,14 +224,20 @@ export const api = {
     return !!data?.ok
   },
 
-  async captureScreenshotAsk(prompt?: string): Promise<{ ok: boolean; windowTitle?: string } | null> {
-    return request('/api/perception/capture', {
-      method: 'POST',
-      body: JSON.stringify({ prompt: prompt || '分析当前屏幕内容' }),
-    })
+  async deleteTask(id: string) {
+    return !!(await request<{ok:boolean}>('/api/tasks/' + encodeURIComponent(id), {method:'DELETE'}))?.ok
   },
 
-  /** 系统 OS 权限控制台 API（对接 desktop/os_permissions.py 或后端集成服务） */
+  async consolidate() {
+    const result = await fetch('/api/chief/memory/consolidate', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}',
+    })
+    const data = await result.json()
+    if (!result.ok) throw new Error(data.error?.message || '整理记忆失败')
+    return data.summary as {create:number; update:number; error:number}
+  },
+
+  // Use browser permissions by default. The optional OS bridge is a separate process.
   async getPermissions(): Promise<BackendPermissionsResponse | null> {
     return request<BackendPermissionsResponse>('/api/permissions', { method: 'GET' }, 1500)
   },
@@ -293,35 +262,13 @@ export const api = {
     return !!res?.ok
   },
 
-  /** 面试问答（优先走真实后端，失败则优雅回落候选人预设回答） */
-  async sendInterviewMessage(
-    persona: Persona,
-    question: string,
-    presetKey?: keyof Persona['interviewAnswers'],
-  ): Promise<string> {
-    const res = await request<{ ok?: boolean; reply?: string }>(
-      '/api/chat',
-      {
-        method: 'POST',
-        body: JSON.stringify({
-          mode: 'interview',
-          persona_id: persona.id,
-          traits_vector: persona.traits,
-          message: question,
-        }),
-      },
-      4000,
-    )
-    if (res?.ok && res.reply) return res.reply
-
-    await new Promise((r) => setTimeout(r, 260 + Math.random() * 180))
-    if (presetKey && persona.interviewAnswers[presetKey]) {
-      return persona.interviewAnswers[presetKey]
-    }
-    if (/拖延|起不来|懒/.test(question)) return persona.interviewAnswers.procrastinate
-    if (/开会|代码|子任务|豆包|多线程|忙/.test(question)) return persona.interviewAnswers.multitask
-    if (/缺点|短板|问题/.test(question)) return persona.interviewAnswers.weakness
-    if (/嬉皮笑脸|严肃|正经|收敛/.test(question)) return persona.interviewAnswers.seriousCheck
-    return persona.interviewAnswers.fallback
+  async sendInterviewMessage(persona: Persona, question: string, _key?: keyof Persona['interviewAnswers']) {
+    const res = await fetch('/api/chief/dashboard/interview', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({traits_vector: persona.traits, message: question}),
+    })
+    const data = await res.json()
+    if (!res.ok || !data.reply) throw new Error(data.error?.message || '面试服务暂时不可用')
+    return String(data.reply)
   },
 }

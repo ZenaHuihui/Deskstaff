@@ -16,6 +16,7 @@ const COLS: Array<{ status: TaskStatus; title: string; dot: string; hint: string
 export function TasksPage() {
   const items = useTasksStore((s) => s.items)
   const addTask = useTasksStore((s) => s.addTask)
+  const removeTask = useTasksStore(s => s.removeTask)
   const moveTask = useTasksStore((s) => s.moveTask)
   const pushToast = useAppStore((s) => s.pushToast)
 
@@ -60,10 +61,9 @@ export function TasksPage() {
             value={newTitle}
             onChange={(e) => setNewTitle(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && newTitle.trim()) {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && newTitle.trim()) {
                 addTask(newTitle, 'draft')
                 setNewTitle('')
-                pushToast({ message: '已创建草稿任务', variant: 'success' })
               }
             }}
             placeholder="新建任务…"
@@ -75,7 +75,6 @@ export function TasksPage() {
               if (!newTitle.trim()) return
               addTask(newTitle, 'draft')
               setNewTitle('')
-              pushToast({ message: '已创建草稿任务', variant: 'success' })
             }}
             className="inline-flex h-9 items-center gap-1 rounded-[10px] bg-primary px-3 text-[12.5px] font-medium text-white hover:bg-[#7b6cf0]"
           >
@@ -126,14 +125,14 @@ export function TasksPage() {
                 colItems.map((task) => (
                   <div
                     key={task.id}
-                    draggable
+                    draggable={!task.managed}
                     onDragStart={() => setDragId(task.id)}
                     onDragEnd={() => {
                       setDragId(null)
                       setOverCol(null)
                     }}
                     className={cn(
-                      'card card-hover cursor-grab p-3.5 active:cursor-grabbing',
+                      'card card-hover p-3.5', !task.managed && 'cursor-grab active:cursor-grabbing',
                       dragId === task.id && 'opacity-50',
                     )}
                   >
@@ -151,7 +150,7 @@ export function TasksPage() {
                       )}
                     </div>
 
-                    <p className="mt-1.5 text-[12px] leading-relaxed text-text-2">{task.step}</p>
+                    <p className="mt-1.5 text-[12px] leading-relaxed whitespace-pre-wrap break-words text-text-2">{task.step}</p>
 
                     {task.blockedReason && (
                       <div className="mt-2.5 flex items-start gap-1.5 rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-1.5 text-[11.5px] text-warn">
@@ -161,8 +160,17 @@ export function TasksPage() {
                     )}
 
                     <div className="mt-3 flex items-center justify-between text-[11px] text-text-3 tabular-nums">
-                      <span>{task.dueLabel || '—'}</span>
-                      <span>{task.updatedAt}</span>
+                      <span>{task.managed ? (task.planner === 'fallback' ? '规则规划' : '模型任务') : '手动任务'}</span>
+                      <span>{task.updatedAt.replace('T',' ').slice(5,16)}</span>
+                      {task.managed ? (
+                        <a href={import.meta.env.VITE_CHIEF_URL} target="_blank" rel="noreferrer" className="text-primary">
+                          控制台
+                        </a>
+                      ) : (
+                        <button type="button" className="hover:text-warn" onClick={() => {
+                          if (window.confirm('确定删除此任务？')) removeTask(task.id)
+                        }}>删除</button>
+                      )}
                     </div>
                   </div>
                 ))

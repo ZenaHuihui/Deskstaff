@@ -1,10 +1,4 @@
-"""Prompt-based persona runtime for the Chief of Staff demo.
-
-V3 defines Persona Vector Injection as the production path. For this demo the
-persona is delivered through the system prompt, behind a small ``PersonaEngine``
-boundary so a vector-injection engine can replace ``PromptPersonaEngine`` later
-without touching task orchestration, trials, or model adapters.
-"""
+"""Deskstaff persona cards with selectable prompt and activation steering engines."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -136,6 +130,10 @@ class PromptPersonaEngine:
     """Compose the persona section of a system prompt (demo implementation)."""
 
     engine_name = "prompt"
+    note = "当前配置使用系统提示词设置人格。"
+
+    def public(self, persona_id):
+        return get_persona(persona_id).public()
 
     def system_prompt(self, persona_id: str | None) -> str:
         card = get_persona(persona_id)
@@ -158,8 +156,28 @@ class PromptPersonaEngine:
         )
 
 
-def build_persona_engine(engine: str = "prompt"):
+class VectorPersonaEngine:
+    engine_name = "vector"
+    note = "MiniCPM 第 24 层注入五维人格向量。任务规划和记忆整理关闭注入。"
+
+    def __init__(self, profiles):
+        if set(profiles) != set(PERSONAS):
+            raise ValueError("每个人格卡都需要对应的五维向量")
+        self.profiles = profiles
+
+    def public(self, persona_id):
+        return {**get_persona(persona_id).public(), "persona_engine": self.engine_name,
+                "persona_vector_id": persona_id, "personality": self.profiles[persona_id]}
+
+    def system_prompt(self, persona_id):
+        return ("你是用户的桌面助手。不要编造记忆、日程、文件或调研结果。"
+                "外部发送、删除、支付和提交等操作需要用户明确确认，不可声称已经执行。")
+
+
+def build_persona_engine(engine: str = "prompt", profiles=None):
     name = str(engine or "prompt").lower()
     if name == "prompt":
         return PromptPersonaEngine()
-    raise ValueError(f"不支持的 persona engine: {engine}（V3.0 demo 仅实现 prompt，persona_vector 为后续扩展）")
+    if name == "vector":
+        return VectorPersonaEngine(profiles or {})
+    raise ValueError(f"不支持的 persona engine: {engine}")

@@ -6,11 +6,10 @@ import { usePetStore } from './stores/petStore'
 import { useMemoryStore } from './stores/memoryStore'
 import { useTasksStore } from './stores/tasksStore'
 import { usePrivacyStore } from './stores/privacyStore'
-import { wsClient } from './lib/ws'
+import { perceptionManager } from './lib/perception'
 import { OnboardingFlow } from './components/onboarding/OnboardingFlow'
 import { Sidebar } from './components/layout/Sidebar'
 import { TopBar } from './components/layout/TopBar'
-import { ScenarioTimeline } from './components/layout/ScenarioTimeline'
 import { CommandPalette } from './components/layout/CommandPalette'
 import { PetWidget } from './components/pet/PetWidget'
 import { ToastStack } from './components/shared/ToastStack'
@@ -44,7 +43,7 @@ export default function App() {
     hydrateBootstrap()
   }, [hydrateBootstrap])
 
-  // Connect WS & hydrate stores ONLY after onboarding completes (gracefully keeps seeded data when offline)
+  // Chief events carry task and memory notifications. Chat streams are private to each request.
   useEffect(() => {
     refreshHealth()
     if (stage !== 'ready') return
@@ -68,89 +67,26 @@ export default function App() {
       })
     }
 
-    wsClient.connect()
-    const unsub = wsClient.onEvent((evt) => {
-      const pet = usePetStore.getState()
-      const session = useSessionStore.getState()
-
-      switch (evt.type) {
-        case 'state':
-          if (evt.pet) pet.setState(evt.pet)
-          break
-        case 'asr.partial':
-          if (evt.text) pet.showBubble({ text: evt.text, source: 'local', autoDismiss: false })
-          break
-        case 'llm.delta':
-          if (evt.id && evt.text) session.appendDelta(evt.id, evt.text)
-          break
-        case 'llm.done':
-          if (evt.id) session.finishStream(evt.id, evt.usage)
-          break
-        case 'task.update':
-          if (evt.task_id && evt.step) {
-            useTasksStore.getState().updateTaskStep(evt.task_id, evt.step)
-            pet.setState('working', evt.step)
-          }
-          break
-        case 'memory.write':
-          if (evt.layer && evt.content) {
-            useMemoryStore.getState().addMemory(evt.layer, evt.content, '后端事件流 · 自动写入')
-          }
-          break
-        case 'privacy.request':
-          if (evt.task) {
-            usePrivacyStore.getState().appendAudit({
-              task: evt.task,
-              chars: evt.chars ?? 0,
-              target: evt.target ?? '云端 A',
-              entitiesCount: evt.entities
-                ? Object.values(evt.entities).reduce((a, b) => a + b, 0)
-                : 0,
-              status: 'masked',
-              originalText: '（等待后端 /api/privacy/audit/{id}/diff 返回完整原文）',
-              maskedText: '（已脱敏，点击详情查看字段级对照）',
-              mappings: [],
-            })
-            pet.setState('alert')
-            pet.showBubble({
-              text: `${evt.task} 需脱敏出网 ${evt.chars ?? 0} 字`,
-              source: 'cloud',
-              isAlert: true,
-              actions: [
-                {
-                  label: '查看详情',
-                  primary: true,
-                  onClick: () => {
-                    setRoute('privacy')
-                    pet.setState('idle')
-                  },
-                },
-                { label: '知道了', onClick: () => pet.setState('idle') },
-              ],
-            })
-          }
-          break
-        case 'proactive.suggest':
-          if (evt.text) {
-            pet.showBubble({ text: evt.text, source: 'memory', expandable: true })
-          }
-          break
+    const events = new EventSource('/api/chief/stream')
+    events.onmessage = ({data}) => {
+      const evt = JSON.parse(data)
+      if (evt.type?.startsWith('task.')) useTasksStore.getState().hydrate()
+      if (evt.type === 'memory.consolidated') useMemoryStore.getState().hydrate()
+      if (['task.completed', 'task.failed', 'approval.created', 'task.canceled'].includes(evt.type)) {
+        usePrivacyStore.getState().hydrate()
       }
-    })
-
-    const unsubStatus = wsClient.onStatus((connected) => {
-      if (!connected && useAppStore.getState().health.mode === 'live') {
-        usePetStore.getState().setState('sleep')
-        pushToast({ message: 'WebSocket 断开，正在重连…', variant: 'warn' })
+      if (evt.type === 'task.completed' && evt.data?.summary) {
+        useSessionStore.getState().appendMessage({role:'assistant', content:evt.data.summary, source:'local'})
+        pushToast({message:'任务已完成，结果已加入会话'})
       }
-    })
-
-    return () => {
-      unsub()
-      unsubStatus()
-      wsClient.disconnect()
     }
-  }, [hiredPersona, hydrateSession, pushToast, refreshHealth, refreshMetrics, setRoute, stage])
+    return () => events.close()
+  }, [hiredPersona?.id, hydrateSession, refreshHealth, refreshMetrics, stage, pushToast])
+
+  useEffect(() => {
+    if (stage !== 'ready') perceptionManager.disableAll()
+    else if (hiredPersona) perceptionManager.updateProfile(hiredPersona.traits)
+  }, [stage, hiredPersona])
 
   // Global keyboard shortcuts: ⌘/Ctrl+K Command Palette & Esc Interrupt (≤120ms)
   useEffect(() => {
@@ -220,7 +156,6 @@ export default function App() {
 
                 <div className="flex min-w-0 flex-1 flex-col">
                   <TopBar />
-                  <ScenarioTimeline />
 
                   <main className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
                     <AnimatePresence mode="wait">

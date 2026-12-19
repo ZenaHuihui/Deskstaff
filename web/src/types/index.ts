@@ -141,6 +141,8 @@ export interface TaskItem {
   blockedReason?: string
   dueLabel?: string
   priority: 'high' | 'normal' | 'low'
+  managed?: boolean
+  planner?: string
   artifactPath?: string
   updatedAt: string
 }
@@ -208,7 +210,7 @@ export interface WsEvent {
 
 export interface HealthInfo {
   ok: boolean
-  mode: 'live' | 'mock'
+  mode: 'live' | 'offline'
   model: string
   engine: string
   vramUsedGb: number

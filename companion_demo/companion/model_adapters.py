@@ -415,6 +415,9 @@ def _build_extraction_adapter(config: dict):
         model_provider = str(model_cfg.get("provider", "mock")).lower()
         if model_provider == "mock":
             return MockModelAdapter("offline", agent_cfg)
+        if model_provider == "hackson":
+            from .hackson_model import HacksonAdapter
+            return HacksonAdapter("offline", config)
         if is_minicpm_provider(model_provider):
             return build_minicpm_adapter("offline", config)
         if model_provider in {"openai", "openai_compatible", "local"}:
@@ -439,6 +442,9 @@ def build_adapters(config: dict) -> tuple[object, object]:
     provider = str(model_cfg.get("provider", "mock")).lower()
     if provider == "mock":
         realtime = MockModelAdapter("realtime", config.get("agent", {}))
+    elif provider == "hackson":
+        from .hackson_model import HacksonAdapter
+        realtime = HacksonAdapter("realtime", config)
     elif is_minicpm_provider(provider):
         realtime = build_minicpm_adapter("realtime", config)
     elif provider in {"openai", "openai_compatible", "local"}:

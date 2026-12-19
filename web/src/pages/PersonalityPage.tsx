@@ -35,13 +35,13 @@ export function PersonalityPage() {
   const hasChanged = TRAIT_META.some((t) => draft[t.key] !== hired.traits[t.key])
 
   const saveTraits = async () => {
-    await updateHiredTraits(draft)
-    pushToast({ message: '性格参数已同步', variant: 'success' })
+    if (!await updateHiredTraits(draft)) return
+    pushToast({ message: '人格已保存，通话中的生效状态以推理回执为准', variant: 'success' })
   }
 
   const resetDefaults = async () => {
     setDraft({ ...baseTraits })
-    await updateHiredTraits({ ...baseTraits })
+    if (!await updateHiredTraits({ ...baseTraits })) return
     setToneMode('default')
     pushToast({ message: '已恢复初始性格' })
   }
@@ -140,6 +140,7 @@ export function PersonalityPage() {
                 </div>
                 <input
                   type="range"
+                  aria-label={item.label}
                   min={0}
                   max={100}
                   value={val}
