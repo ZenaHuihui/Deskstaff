@@ -28,11 +28,11 @@ VERSION = "1.1.0"
 DEFAULT_OUTPUT = "dist/agent-dev-console-portable.zip"
 INCLUDE = [
     "run_demo.py", "run_chief.py", "services", "README.md", "docs", "config", "personas", "companion", "web",
-    "examples", "tests", "scripts", ".gitignore",
+    "examples", "tests", "scripts", ".gitignore", "pyproject.toml", "requirements.lock.txt",
 ]
 EXCLUDE_DIRS = {"__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".idea", ".vscode"}
 EXCLUDE_SUFFIXES = {".pyc", ".pyo", ".pyd", ".db", ".db-shm", ".db-wal", ".pid", ".log", ".zip"}
-TEXT_SUFFIXES = {".md", ".json", ".py", ".js", ".css", ".html", ".txt", ".yml", ".yaml", ""}
+TEXT_SUFFIXES = {".md", ".json", ".py", ".js", ".css", ".html", ".txt", ".toml", ".yml", ".yaml", ""}
 LEGACY_PLACEHOLDER = "小\u6816"
 ABSOLUTE_PATH_PATTERNS = {
     "windows_drive": re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]"),

@@ -7,6 +7,8 @@ from .chief_chat import ChiefChatMixin
 from .chief_duplex_core import ChiefDuplexCoreMixin
 from .chief_duplex_input import ChiefDuplexInputMixin
 from .chief_exec import ChiefExecMixin
+from .chief_proactive import ChiefProactiveMixin
+from .chief_proactive_live import ChiefProactiveLiveMixin
 from .chief_tasks import ChiefTaskMixin
 
 IMPLEMENTATION_VERSION = "0.3.0"
@@ -14,7 +16,7 @@ IMPLEMENTATION_VERSION_LABEL = "v0.3"
 
 
 class ChiefService(ChiefDuplexInputMixin, ChiefDuplexCoreMixin, ChiefExecMixin, ChiefTaskMixin,
-                    ChiefA2AMixin, ChiefChatMixin, ChiefBase):
+                    ChiefA2AMixin, ChiefChatMixin, ChiefProactiveMixin, ChiefProactiveLiveMixin, ChiefBase):
     """Single owner of persona trials, tasks, approvals, A2A jobs, egress audit and duplex sessions."""
 
     def __init__(self, config: dict, store, memory, db_path=None, hub: ChiefEventHub | None = None):

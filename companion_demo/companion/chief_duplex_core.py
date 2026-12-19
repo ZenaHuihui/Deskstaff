@@ -293,6 +293,16 @@ class ChiefDuplexCoreMixin:
             generate_audio, tts_enabled = False, False
 
         extra_prompt = str(data.get("system_prompt") or "").strip()
+        proactive_cfg = data.get("proactive")
+        if proactive_cfg and hasattr(self, "_build_proactive_duplex_prompt"):
+            try:
+                scenario_id = proactive_cfg.get("scenario_id") if isinstance(proactive_cfg, dict) else ""
+                threshold = proactive_cfg.get("still_threshold_seconds") if isinstance(proactive_cfg, dict) else None
+                proactive_prompt = self._build_proactive_duplex_prompt(scenario_id, threshold)
+            except Exception:  # noqa: BLE001 - prompt addition must never fail session creation
+                proactive_prompt = ""
+            if proactive_prompt:
+                extra_prompt = (extra_prompt + "\n\n" + proactive_prompt).strip()
         if len(extra_prompt) > 12000:
             raise ValueError("system_prompt 不能超过 12000 字")
         init_payload: dict = {
@@ -359,8 +369,13 @@ class ChiefDuplexCoreMixin:
         self._persist_duplex_session(session)
         self._emit("duplex.created", {"session_id": session_id, "mode": mode, "persona_id": persona_id,
                                       "transport": transport_kind})
+        proactive_cfg = data.get("proactive")
+        if proactive_cfg and hasattr(self, "start_proactive_live"):
+            try:
+                self.start_proactive_live(session_id, proactive_cfg if isinstance(proactive_cfg, dict) else {})
+            except Exception:  # noqa: BLE001 - watcher config must never fail session creation
+                pass
         return session.snapshot()
-
     def _build_duplex_transport(self, session: DuplexSession, cfg: dict | None = None):
         cfg = cfg or self._duplex_cfg()
 
@@ -400,10 +415,12 @@ class ChiefDuplexCoreMixin:
             kind = str(event.get("kind") or "")
             base_data = {"response_id": event.get("response_id"), "input_id": event.get("input_id"),
                          "metrics": event.get("metrics") or {}, "mock": mock}
+            out_text = ""
             with session.lock:
                 if kind == "text":
                     text = event.get("text")
                     if isinstance(text, str) and text:
+                        out_text = text
                         session.transcript.append(text)
                         if len(session.transcript) > 400:
                             session.transcript = session.transcript[-400:]
@@ -426,6 +443,11 @@ class ChiefDuplexCoreMixin:
                 elif kind == "listen":
                     session.stats["output_listen_events"] += 1
                     session.publish("output.listen", base_data)
+            if hasattr(self, "_proactive_live_on_output"):
+                try:
+                    self._proactive_live_on_output(session, kind, out_text)
+                except Exception:  # noqa: BLE001 - watcher must never break the duplex stream
+                    pass
             return
         if etype in {"error", "session.error"}:
             err = event.get("error")
@@ -637,6 +659,11 @@ class ChiefDuplexCoreMixin:
         self._persist_duplex_session(session)
         self._emit("duplex.closed" if status == "closed" else "duplex.error",
                    {"session_id": session.id, "status": status, "reason": reason, "error": error})
+        if hasattr(self, "_proactive_live_on_close"):
+            try:
+                self._proactive_live_on_close(session)
+            except Exception:  # noqa: BLE001
+                pass
 
     def _persist_duplex_session(self, session: DuplexSession) -> None:
         try:

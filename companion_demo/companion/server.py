@@ -139,7 +139,8 @@ class CompanionHandler(BaseHTTPRequestHandler):
     def _serve_static(self, path: str):
         if path in {"/", "/index.html"}:
             file_path = self.server.web_dir / "index.html"
-        elif path in {"/chief", "/chief/", "/chief.html", "/chief/debug", "/chief/debug/", "/chief-debug.html"}:
+        elif path in {"/chief", "/chief/", "/chief.html", "/chief/debug", "/chief/debug/",
+                      "/chief/proactive", "/chief/proactive/", "/chief-debug.html"}:
             file_path = self.server.web_dir / "chief.html"
         elif path.startswith("/assets/"):
             name = path[len("/assets/"):]

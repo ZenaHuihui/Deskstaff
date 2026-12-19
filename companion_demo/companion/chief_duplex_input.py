@@ -288,6 +288,7 @@ class ChiefDuplexInputMixin:
         frames_len = 0
         dropped_frames = 0
         silent_window = False
+        sent_frames: list[str] = []
         now = time.monotonic()
         with session.input_lock:
             audio_chunk = None
@@ -340,6 +341,7 @@ class ChiefDuplexInputMixin:
                     session.pending_frames.clear()
                     session.pending_video_started_at = None
                     payload["video_frames"] = frames
+                    sent_frames = list(frames)
                     frames_len = len(frames)
                     if dropped_frames:
                         session.stats["video_frames_dropped"] += dropped_frames
@@ -373,6 +375,12 @@ class ChiefDuplexInputMixin:
                 "force_listen": bool(payload.get("force_listen")),
                 "max_slice_nums": payload.get("max_slice_nums"),
             })
+        if hasattr(self, "_proactive_live_on_input"):
+            try:
+                # Feed the live proactive watcher with the real audio window / frames just sent upstream.
+                self._proactive_live_on_input(session, audio_chunk, sent_frames, silent_window)
+            except Exception:  # noqa: BLE001 - watcher must never break the duplex writer
+                pass
         return True
 
     def _duplex_writer_loop(self, session) -> None:
