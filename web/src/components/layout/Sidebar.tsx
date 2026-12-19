@@ -1,5 +1,6 @@
 import {
   Activity,
+  Clapperboard,
   Brain,
   Home,
   KanbanSquare,
@@ -102,6 +103,9 @@ export function Sidebar() {
             </button>
           )
         })}
+        <a href="?demo=morning" target="_blank" rel="noopener" className="mt-3 flex items-center gap-2 rounded-lg bg-primary-soft px-3 py-2 text-[13px] text-[#b9aeff] hover:bg-surface-3">
+          <Clapperboard size={16}/>早间演示
+        </a>
       </nav>
 
       {/* Active staff profile pinned at bottom (no overlap!) */}

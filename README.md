@@ -1,5 +1,7 @@
 # Deskstaff
 
+[早间开工演示、录制快捷键与当前联调说明](Deskstaff-current.md)
+
 首次运行请先完成 [本机语音转写与人格演化配置](companion_demo/docs/Adaptation.md)。
 
 React 工作台通过 Chief 后端使用 N1X 上常驻的 MiniCPM-o 4.5 和独立 Qwen3-Embedding-0.6B 服务。工作台支持候选人面试、五维人格调整、图文对话、实时音视频、任务和长期记忆。
