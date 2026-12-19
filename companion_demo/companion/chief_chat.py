@@ -8,7 +8,6 @@ import time
 
 from .memory import loads
 from .memory_service import MemoryBackendError
-from .personas import get_persona
 
 _TASK_PATTERNS = [
     re.compile(r"(帮我|替我|给我|请你?).{0,18}(查|调研|检索|整理|对比|写|做|生成|准备|安排|汇总|梳理|列成|列个)"),
@@ -120,6 +119,7 @@ class ChiefChatMixin:
             "user_message": message,
             "memory_hits": hits or [],
             "persona_id": persona_id,
+            "persona": self.persona_registry.get(persona_id).public(),
         }
         return self._stream_text(self.realtime_adapter, messages, context)
 

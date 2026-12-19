@@ -6,7 +6,9 @@ import queue
 import re
 from urllib.parse import parse_qs
 
+from .chief import IMPLEMENTATION_VERSION, IMPLEMENTATION_VERSION_LABEL
 from .memory_service import MemoryBackendError
+from .personas import PERSONA_SCHEMA, PersonaValidationError
 
 TASK_ID_RE = re.compile(r"^/api/chief/tasks/([A-Za-z0-9_\-]+)$")
 TASK_CANCEL_RE = re.compile(r"^/api/chief/tasks/([A-Za-z0-9_\-]+)/cancel$")
@@ -16,6 +18,15 @@ GRANT_REVOKE_RE = re.compile(r"^/api/chief/grants/([A-Za-z0-9_\-]+)/revoke$")
 JOB_RESPOND_RE = re.compile(r"^/api/chief/jobs/([A-Za-z0-9_\-]+)/respond$")
 SESSION_MESSAGES_RE = re.compile(r"^/api/chief/sessions/([A-Za-z0-9_\-]+)/messages$")
 ARTIFACT_RE = re.compile(r"^/api/chief/artifacts/([A-Za-z0-9_\-]+)$")
+PERSONA_ID_RE = re.compile(r"^/api/chief/personas/([a-z][a-z0-9_-]{1,47})$")
+RT_SESSION_RE = re.compile(r"^/api/chief/realtime/sessions/([A-Za-z0-9_\-]+)$")
+RT_INPUTS_RE = re.compile(r"^/api/chief/realtime/sessions/([A-Za-z0-9_\-]+)/inputs$")
+RT_CLOSE_RE = re.compile(r"^/api/chief/realtime/sessions/([A-Za-z0-9_\-]+)/close$")
+RT_INPUT_AUDIO_RE = re.compile(r"^/api/chief/realtime/sessions/([A-Za-z0-9_\-]+)/input/audio$")
+RT_INPUT_VIDEO_RE = re.compile(r"^/api/chief/realtime/sessions/([A-Za-z0-9_\-]+)/input/video$")
+RT_INPUT_APPEND_RE = re.compile(r"^/api/chief/realtime/sessions/([A-Za-z0-9_\-]+)/input/append$")
+RT_EVENTS_RE = re.compile(r"^/api/chief/realtime/sessions/([A-Za-z0-9_\-]+)/events$")
+RT_STREAM_RE = re.compile(r"^/api/chief/realtime/sessions/([A-Za-z0-9_\-]+)/stream$")
 
 
 def _serve_chief_sse(handler, chief):
@@ -28,6 +39,7 @@ def _serve_chief_sse(handler, chief):
         handler.send_header("Cache-Control", "no-cache, no-transform")
         handler.send_header("Connection", "keep-alive")
         handler.send_header("X-Accel-Buffering", "no")
+        handler._write_cors_headers()
         handler.end_headers()
         handler.wfile.write(b": connected to chief console\n\n")
         handler.wfile.flush()
@@ -50,11 +62,108 @@ def _serve_chief_sse(handler, chief):
         hub.unsubscribe(subscriber)
 
 
+def _client_contract() -> dict:
+    """Machine-readable contract for external user-facing clients (not the developer console)."""
+    endpoints = [
+        {"group": "meta", "method": "GET", "path": "/api/chief/health", "summary": "健康检查、版本、模型/Embedding 状态"},
+        {"group": "meta", "method": "GET", "path": "/api/chief/system/status", "summary": "完整运行状态（模型、Embedding、人格、双工能力、统计）"},
+        {"group": "meta", "method": "GET", "path": "/api/chief/bootstrap", "summary": "开发者控制台引导数据（真实客户端可不用）"},
+        {"group": "meta", "method": "GET", "path": "/api/chief/client-contract", "summary": "本接入契约（机器可读）"},
+        {"group": "personas", "method": "GET", "path": "/api/chief/personas", "summary": "人格目录（内置 + 自定义）"},
+        {"group": "personas", "method": "GET", "path": "/api/chief/personas/schema", "summary": "chief.persona/v1 JSON Schema 与示例"},
+        {"group": "personas", "method": "GET", "path": "/api/chief/personas/{id}", "summary": "导出某人格的标准 JSON 定义"},
+        {"group": "personas", "method": "POST", "path": "/api/chief/personas/validate", "summary": "校验人格 JSON（不保存）"},
+        {"group": "personas", "method": "POST", "path": "/api/chief/personas", "summary": "新建/覆盖自定义人格"},
+        {"group": "personas", "method": "PUT", "path": "/api/chief/personas/{id}", "summary": "更新自定义人格"},
+        {"group": "personas", "method": "DELETE", "path": "/api/chief/personas/{id}", "summary": "删除自定义人格"},
+        {"group": "personas", "method": "POST", "path": "/api/chief/personas/active", "summary": "切换当前人格 {persona_id}"},
+        {"group": "personas", "method": "POST", "path": "/api/chief/personas/trials", "summary": "发起试聘 {persona_id}"},
+        {"group": "personas", "method": "POST", "path": "/api/chief/personas/trials/{id}/adopt", "summary": "录用试聘人格"},
+        {"group": "personas", "method": "POST", "path": "/api/chief/personas/trials/{id}/eliminate", "summary": "淘汰并销毁试聘会话"},
+        {"group": "chat", "method": "POST", "path": "/api/chief/chat", "summary": "对话/立项 {message, session_id?, force_channel?}"},
+        {"group": "chat", "method": "GET", "path": "/api/chief/sessions/main", "summary": "主会话与消息历史"},
+        {"group": "chat", "method": "GET", "path": "/api/chief/sessions/{id}/messages", "summary": "指定会话（含试聘）消息"},
+        {"group": "tasks", "method": "GET", "path": "/api/chief/tasks", "summary": "任务列表"},
+        {"group": "tasks", "method": "GET", "path": "/api/chief/tasks/{id}", "summary": "任务详情（步骤/审批/Job/产物）"},
+        {"group": "tasks", "method": "POST", "path": "/api/chief/tasks/{id}/cancel", "summary": "取消任务"},
+        {"group": "tasks", "method": "GET", "path": "/api/chief/approvals?state=pending", "summary": "审批列表"},
+        {"group": "tasks", "method": "POST", "path": "/api/chief/approvals/{id}/approve", "summary": "批准外部委派"},
+        {"group": "tasks", "method": "POST", "path": "/api/chief/approvals/{id}/reject", "summary": "拒绝外部委派"},
+        {"group": "a2a", "method": "GET", "path": "/api/chief/agents", "summary": "外部智能体注册表"},
+        {"group": "a2a", "method": "POST", "path": "/api/chief/agents", "summary": "登记 Agent Card {card_url}"},
+        {"group": "a2a", "method": "GET", "path": "/api/chief/grants", "summary": "授权列表"},
+        {"group": "a2a", "method": "POST", "path": "/api/chief/grants/{id}/revoke", "summary": "撤销授权"},
+        {"group": "a2a", "method": "GET", "path": "/api/chief/jobs", "summary": "外部任务列表"},
+        {"group": "a2a", "method": "POST", "path": "/api/chief/jobs/{id}/respond", "summary": "回答 NEEDS_INPUT 的外部任务"},
+        {"group": "a2a", "method": "GET", "path": "/api/chief/audit", "summary": "出站审计与哈希链校验"},
+        {"group": "a2a", "method": "GET", "path": "/api/chief/artifacts", "summary": "产物/隔离区结果"},
+        {"group": "memory", "method": "GET", "path": "/api/chief/memories", "summary": "长期记忆列表"},
+        {"group": "memory", "method": "POST", "path": "/api/chief/memory/search", "summary": "记忆检索 {query, top_k?, type?}"},
+        {"group": "memory", "method": "POST", "path": "/api/chief/memory/consolidate", "summary": "离线整理长期记忆"},
+        {"group": "realtime", "method": "GET", "path": "/api/chief/realtime/capabilities", "summary": "双工能力、采样格式、时长上限、端点"},
+        {"group": "realtime", "method": "POST", "path": "/api/chief/realtime/sessions", "summary": "创建 audio/video 双工会话"},
+        {"group": "realtime", "method": "GET", "path": "/api/chief/realtime/sessions", "summary": "会话列表"},
+        {"group": "realtime", "method": "GET", "path": "/api/chief/realtime/sessions/{id}", "summary": "会话快照/统计"},
+        {"group": "realtime", "method": "PATCH", "path": "/api/chief/realtime/sessions/{id}/inputs", "summary": "运行时开关 {audio?, video?, force_listen?, max_slice_nums?}"},
+        {"group": "realtime", "method": "POST", "path": "/api/chief/realtime/sessions/{id}/input/append", "summary": "流式输入 {audio?, video_frames?, force_listen?, max_slice_nums?}"},
+        {"group": "realtime", "method": "POST", "path": "/api/chief/realtime/sessions/{id}/input/audio", "summary": "仅音频流片段 {audio}"},
+        {"group": "realtime", "method": "POST", "path": "/api/chief/realtime/sessions/{id}/input/video", "summary": "仅视频帧 {video_frames}（video 模式）"},
+        {"group": "realtime", "method": "GET", "path": "/api/chief/realtime/sessions/{id}/events?after=0&limit=200", "summary": "事件轮询（seq 单调递增）"},
+        {"group": "realtime", "method": "GET", "path": "/api/chief/realtime/sessions/{id}/stream?after=0", "summary": "会话 SSE（text/event-stream，支持 Last-Event-ID）"},
+        {"group": "realtime", "method": "POST", "path": "/api/chief/realtime/sessions/{id}/close", "summary": "关闭会话 {reason?}"},
+        {"group": "events", "method": "GET", "path": "/api/chief/stream", "summary": "全局 SSE：task/approval/job/agent/grant/duplex 等事件"},
+        {"group": "demo-a2a", "method": "GET", "path": "/demo-agent/.well-known/agent-card.json", "summary": "内置演示 Research Agent 的 Agent Card"},
+        {"group": "demo-a2a", "method": "POST", "path": "/demo-a2a", "summary": "A2A v1.0 JSON-RPC 端点（SendMessage/GetTask/CancelTask）"},
+    ]
+    return {
+        "service": "chief-of-staff-backend",
+        "version": IMPLEMENTATION_VERSION,
+        "version_label": IMPLEMENTATION_VERSION_LABEL,
+        "audience": "external user-facing frontend/client programs; /chief and /chief/debug are developer consoles only",
+        "base_url": "http://127.0.0.1:<server.port>",
+        "transports": ["HTTP/1.1 JSON", "SSE (text/event-stream)"],
+        "auth": "本地回环联调无内置鉴权；不要暴露到公网。需要时在反向代理层加鉴权。",
+        "cors": {
+            "auto_allowed": ["http://localhost:<any>", "http://127.0.0.1:<any>", "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"],
+            "extra_config": "server.cors_origins",
+            "preflight": "OPTIONS 返回 204 + Access-Control-Allow-*（仅允许上述来源）",
+        },
+        "error_format": {"error": {"code": "string", "message": "string", "errors": ["optional validation errors"]}},
+        "persona_protocol": PERSONA_SCHEMA,
+        "realtime": {
+            "modes": ["audio", "video"],
+            "limits": {"audio_seconds": 600, "video_seconds": 300},
+            "input_batching": {
+                "audio_window_seconds": 1.0, "audio_window_bytes": 64000,
+                "audio_partial_flush_seconds": 1.0, "audio_min_interval_ms": 850,
+                "video_requires_audio": True, "video_frames_per_window_default": 1,
+                "note": "客户端可小片上传；后端合并为约 1s 窗口后才发一次上游 input.append（每个 append 对应一次 Omni-Flow 时间片），且每次 append 必带 audio；视频帧只随音频窗口发送（默认每个窗口只带最新 1 帧，约 1 fps），无麦克风音频时后端用 1s 静音窗口承载画面。",
+            },
+            "timeouts_seconds": {"connect": 30, "max_queue_wait": 240, "send_frame": 60, "read_frame": 60},
+            "audio_input": {"encoding": "base64", "dtype": "float32", "endian": "little", "sample_rate": 16000, "channels": 1},
+            "video_input": {"encoding": "base64", "format": "jpeg", "max_frames_per_call": 8, "max_frame_bytes": 2097152},
+            "audio_output": {"encoding": "base64", "dtype": "float32", "endian": "little", "sample_rate": 24000, "channels": 1},
+            "duplex_events": ["queue", "session.created", "input.sent", "inputs.updated", "output.listen", "output.text", "output.audio", "reconnecting", "session.recreated", "error", "closed"],
+            "duplex_reconnect": {"auto": True, "max_attempts": 3, "delay_ms_base": 300,
+                                 "local_session_preserved": True, "covers_send_failure": True},
+            "duplex_continue": {"auto_continue_default": True, "duration_default_seconds": {"audio": 600, "video": 300},
+                                "note": "duration_seconds 到点时若 auto_continue=true 则不关闭本地会话，而是自动轮换新的上游会话并发布 reconnecting(rotating=true)+session.recreated(rotated=true)；官方单会话上限 audio 600s / video 300s，轮换后模型不保留旧上下文"},
+            "global_events": ["task.created", "task.planned", "task.updated", "approval.created", "approval.approved", "approval.rejected", "job.created", "job.updated", "artifact.quarantined", "duplex.created", "duplex.closed", "duplex.error", "persona.updated", "trial.started", "memory.consolidated"],
+        },
+        "docs": ["docs/CLIENT_API.md", "docs/CHIEF_DEMO.md"],
+        "endpoints": endpoints,
+    }
+
+
 def _bootstrap(chief) -> dict:
     main_session = chief._ensure_main_session()
+    catalog = chief.persona_catalog()
     return {
         "status": chief.system_status(),
-        "personas": chief.list_personas(),
+        "personas": catalog["personas"],
+        "persona_protocol": catalog["protocol"],
+        "persona_custom_dir": catalog["custom_dir"],
+        "invalid_custom_personas": catalog["invalid_custom"],
         "trials": chief.list_trials(),
         "main_session": main_session,
         "messages": chief.list_messages("main", limit=120),
@@ -66,7 +175,66 @@ def _bootstrap(chief) -> dict:
         "audits": chief.list_egress_audits(60),
         "artifacts": chief.list_artifacts(limit=30),
         "memories": chief.store.get_memories(limit=40),
+        "realtime": chief.realtime_capabilities(),
+        "realtime_sessions": chief.list_realtime_sessions(12),
     }
+
+
+def _persona_spec_from_body(data):
+    if isinstance(data, dict):
+        if isinstance(data.get("spec"), dict):
+            return data["spec"]
+        if isinstance(data.get("persona"), dict):
+            return data["persona"]
+    return data
+
+
+def _serve_duplex_sse(handler, chief, session_id: str, after: int):
+    chief.get_realtime_session(session_id)  # raises KeyError -> handled by caller? validate before response below
+    live = chief._get_live_realtime(session_id)
+    if live is None:
+        raise ValueError("该实时会话已结束，无法订阅实时事件（可通过 /events 查看有限历史）")
+    subscriber = live.subscribe()
+    handler.close_connection = True
+    last_seq = max(0, int(after))
+    try:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-cache, no-transform")
+        handler.send_header("Connection", "keep-alive")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler._write_cors_headers()
+        handler.end_headers()
+        handler.wfile.write(b": connected to duplex session\n\n")
+        handler.wfile.flush()
+        backlog, _latest = live.events_after(after=last_seq, limit=500)
+        for event in backlog:
+            payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+            handler.wfile.write(f"id: {event['seq']}\ndata: {payload}\n\n".encode("utf-8"))
+            last_seq = max(last_seq, int(event["seq"]))
+        handler.wfile.flush()
+        while not handler.server.stop_event.is_set() and not (live.finalized and last_seq >= live.next_seq):
+            try:
+                event = subscriber.get(timeout=10)
+            except queue.Empty:
+                if live.finalized and last_seq >= live.next_seq:
+                    break
+                handler.wfile.write(b": ping\n\n")
+                handler.wfile.flush()
+                continue
+            seq = int(event.get("seq", 0))
+            if seq <= last_seq:
+                continue
+            payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+            handler.wfile.write(f"id: {seq}\ndata: {payload}\n\n".encode("utf-8"))
+            handler.wfile.flush()
+            last_seq = seq
+            if event.get("type") == "closed" and last_seq >= live.next_seq:
+                break
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        pass
+    finally:
+        live.unsubscribe(subscriber)
 
 
 def _dispatch_demo_agent(handler, method: str, path: str) -> bool:
@@ -117,7 +285,8 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
             if path == "/api/chief/health":
                 status = chief.system_status()
                 handler._send_json(200, {
-                    "ok": True, "service": "chief-of-staff-demo", "version": "3.0.0",
+                    "ok": True, "service": "chief-of-staff-demo", "version": IMPLEMENTATION_VERSION,
+                    "version_label": IMPLEMENTATION_VERSION_LABEL, "persona_protocol": PERSONA_SCHEMA,
                     "model_provider": status["model"]["provider"],
                     "model_adapter": status["model"]["realtime"].get("adapter"),
                     "embedding_provider": status["embedding"].get("provider"),
@@ -134,12 +303,53 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
             if path == "/api/chief/system/status":
                 handler._send_json(200, chief.system_status())
                 return True
+            if path == "/api/chief/client-contract":
+                contract = _client_contract()
+                host = handler.headers.get("Host") or f"127.0.0.1:{handler.server.server_address[1]}"
+                contract["base_url"] = f"http://{host}"
+                handler._send_json(200, contract)
+                return True
             if path == "/api/chief/personas":
-                handler._send_json(200, {"personas": chief.list_personas(), "active_persona_id": chief.get_active_persona_id(),
-                                         "engine": chief.persona_engine.engine_name})
+                handler._send_json(200, chief.persona_catalog())
+                return True
+            if path == "/api/chief/personas/schema":
+                handler._send_json(200, chief.persona_schema())
                 return True
             if path == "/api/chief/personas/trials":
                 handler._send_json(200, {"trials": chief.list_trials()})
+                return True
+            if path == "/api/chief/realtime/capabilities":
+                handler._send_json(200, chief.realtime_capabilities())
+                return True
+            if path == "/api/chief/realtime/sessions":
+                handler._send_json(200, {"sessions": chief.list_realtime_sessions(40),
+                                         "capabilities": chief.realtime_capabilities()})
+                return True
+            match = RT_EVENTS_RE.match(path)
+            if match:
+                try:
+                    after = max(0, int((query.get("after") or ["0"])[0]))
+                    limit = max(1, min(1000, int((query.get("limit") or ["200"])[0])))
+                except ValueError as exc:
+                    raise ValueError("after/limit 参数无效") from exc
+                handler._send_json(200, chief.realtime_session_events(match.group(1), after=after, limit=limit))
+                return True
+            match = RT_STREAM_RE.match(path)
+            if match:
+                raw_after = (query.get("after") or [None])[0] or handler.headers.get("Last-Event-ID") or "0"
+                try:
+                    after = max(0, int(raw_after))
+                except (ValueError, TypeError):
+                    after = 0
+                _serve_duplex_sse(handler, chief, match.group(1), after)
+                return True
+            match = RT_SESSION_RE.match(path)
+            if match:
+                handler._send_json(200, {"session": chief.get_realtime_session(match.group(1))})
+                return True
+            match = PERSONA_ID_RE.match(path)
+            if match:
+                handler._send_json(200, chief.get_persona_spec(match.group(1)))
                 return True
             if path == "/api/chief/sessions/main":
                 session = chief._ensure_main_session()
@@ -219,6 +429,59 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
             data = handler._read_json()
             handler._send_json(201, chief.start_trial(str(data.get("persona_id") or "")))
             return True
+        if method == "POST" and path == "/api/chief/personas/validate":
+            data = handler._read_json()
+            handler._send_json(200, chief.validate_persona(_persona_spec_from_body(data)))
+            return True
+        if method == "POST" and path == "/api/chief/personas":
+            data = handler._read_json()
+            saved = chief.save_custom_persona(_persona_spec_from_body(data))
+            handler._send_json(201, saved)
+            return True
+        match = PERSONA_ID_RE.match(path)
+        if match and method in {"PUT", "PATCH", "DELETE"}:
+            persona_id = match.group(1)
+            if method == "DELETE":
+                handler._read_json()
+                handler._send_json(200, chief.delete_custom_persona(persona_id))
+                return True
+            data = handler._read_json()
+            saved = chief.save_custom_persona(_persona_spec_from_body(data), persona_id=persona_id)
+            handler._send_json(200, saved)
+            return True
+        if method == "POST" and path == "/api/chief/realtime/sessions":
+            data = handler._read_json()
+            handler._send_json(201, {"session": chief.create_realtime_session(data),
+                                     "capabilities": chief.realtime_capabilities()})
+            return True
+        match = RT_INPUTS_RE.match(path)
+        if match and method in {"PATCH", "POST"}:
+            data = handler._read_json()
+            handler._send_json(200, {"session": chief.update_realtime_inputs(match.group(1), data)})
+            return True
+        match = RT_INPUT_AUDIO_RE.match(path)
+        if match and method == "POST":
+            data = handler._read_json()
+            result = chief.append_realtime_audio(match.group(1), data)
+            handler._send_json(200, result)
+            return True
+        match = RT_INPUT_VIDEO_RE.match(path)
+        if match and method == "POST":
+            data = handler._read_json()
+            result = chief.append_realtime_video(match.group(1), data)
+            handler._send_json(200, result)
+            return True
+        match = RT_INPUT_APPEND_RE.match(path)
+        if match and method == "POST":
+            data = handler._read_json()
+            result = chief.append_realtime_input(match.group(1), data)
+            handler._send_json(200, result)
+            return True
+        match = RT_CLOSE_RE.match(path)
+        if match and method == "POST":
+            data = handler._read_json()
+            handler._send_json(200, {"session": chief.close_realtime_session(match.group(1), str(data.get("reason") or "user_stop"))})
+            return True
         match = TRIAL_ACTION_RE.match(path)
         if match:
             trial_id, action = match.group(1), match.group(2)
@@ -280,6 +543,12 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
                 handler._send_json(200, {"ok": False, "embedding": {"ok": False, "error": str(exc)[:400]}})
             return True
         handler._safe_error(404, "接口不存在", "not_found")
+        return True
+    except PersonaValidationError as exc:
+        try:
+            handler._send_json(400, {"error": {"code": "persona_invalid", "message": str(exc), "errors": exc.errors}})
+        except Exception:  # noqa: BLE001
+            pass
         return True
     except KeyError as exc:
         handler._safe_error(404, str(exc.args[0] if exc.args else "资源不存在"), "not_found")

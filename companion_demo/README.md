@@ -1,21 +1,25 @@
 # 幕僚 · Chief of Staff 开发者控制台（含旧版陪伴 Demo）
 
-一个**零第三方依赖、可本地运行、全链路可观察**的智能体开发控制台。当前仓库包含两套开发者级界面：
+一个**零第三方依赖、可本地运行、全链路可观察**的开发后端 + 开发者控制台。
+
+> **产品形态（重要）**：本仓库 `web/` 下的 `/chief`（含「后台调试台」页签 `/chief/debug`）以及旧版 `/` **全部只是开发者控制台**，只用于开发、联调、观察与验收，不是用户级产品前端。**真正的用户级前端/客户端是独立程序**（桌面应用、Web 客户端、Tauri 壳、移动端等），直接调用本后端的 HTTP / SSE 接口；接入契约见 **[docs/CLIENT_API.md](docs/CLIENT_API.md)**，机器可读版本为 `GET /api/chief/client-contract`，CORS 默认放行本机回环来源与 Tauri 来源。
+
+当前仓库包含两套开发者级界面：
 
 | 界面 | 入口 | 地址 | 说明 |
 | --- | --- | --- | --- |
-| **幕僚 · Chief of Staff（V3）** | `python run_chief.py` | `http://127.0.0.1:8765/chief` | 本轮新增：远程 MiniCPM-o-4.5-Realtime、远程/本地可切换 Embedding、提示词人格与试聘、任务状态机与审批、A2A v1.0 连接层、出站闸门、结果隔离区、哈希链审计 |
+| **幕僚 · Chief of Staff（v0.3）** | `python run_chief.py` | `http://127.0.0.1:8765/chief` | 远程 MiniCPM-o-4.5-Realtime（chat + audio/video 双工）、远程/本地可切换 Embedding、标准人格协议 `chief.persona/v1` 与自定义人格、任务状态机与审批、A2A v1.0 连接层、出站闸门、结果隔离区、哈希链审计 |
 | 旧版陪伴 Demo | `python run_demo.py` | `http://127.0.0.1:8765/` | 原有可观察 Demo，保持兼容；`run_chief.py` 启动后也可在 `/` 访问 |
 
 > **界面级别声明**：两者均为**开发者级开发控制台**，用于开发、联调、观察与验收；普通用户界面与后续桌面客户端是另一套独立程序，不在本控制台中，也不暴露模型调用、协议解析、向量索引和原始记忆细节。
 >
-> **当前实现边界**：整体技术方案按 V3 执行，但 Demo 阶段有明确取舍——人格采用**提示词实现**（`PromptPersonaEngine`，Persona Vector 以接口预留）；主模型为远程 `MiniCPM-o-4.5-Realtime` 的 **`mode=chat` 文本流**（未实现 audio/video 双工）；Embedding 支持远程与本地同契约切换；A2A 仅实现 JSON-RPC 出站（`SendMessage` / `GetTask` / `CancelTask`，未启用 SSE/push 与入站）；内置 Research Agent 为本地模拟 A2A 服务，返回明确标注的演示数据；浏览器/GUI Worker（豆包等低信任通道）未在本轮实现。
+> **当前实现边界（v0.3）**：整体技术方案按 V3 执行——人格通过标准协议 `chief.persona/v1` 自定义，当前由 `PromptPersonaEngine` 编译为系统提示词（Persona Vector 引擎预留）；主模型支持远程 `MiniCPM-o-4.5-Realtime` 的 **`mode=chat` 文本流** 与 **`mode=audio` / `mode=video` 全双工**（双工对客户端提供输入开关与流式输入/输出接口）；Embedding 支持远程与本地同契约切换；A2A 仅实现 JSON-RPC 出站（`SendMessage` / `GetTask` / `CancelTask`，未启用 SSE/push 与入站）；内置 Research Agent 为本地模拟 A2A 服务，返回明确标注的演示数据；Mock 双工输出同样明确标注为模拟数据；浏览器/GUI Worker（豆包等低信任通道）未在本轮实现。
 
-完整设计与配置说明见 **[docs/CHIEF_DEMO.md](docs/CHIEF_DEMO.md)**。以下是幕僚 V3 的快速使用说明，旧版陪伴 Demo 的详细文档保留在本文后半部分。
+完整设计与配置说明见 **[docs/CHIEF_DEMO.md](docs/CHIEF_DEMO.md)**。以下是幕僚 v0.3 的快速使用说明，旧版陪伴 Demo 的详细文档保留在本文后半部分。
 
 ---
 
-## 幕僚 V3 快速开始
+## 幕僚 v0.3 快速开始
 
 环境要求：Python 3.10+，**无需安装任何 pip 包**（已在 Python 3.11 / Windows 11 验证）。
 
@@ -54,10 +58,11 @@ python run_chief.py --mock --reset          # 清空幕僚演示数据后重新�
 
 - 端点：`wss://api.modelbest.cn/v1/realtime?mode=chat&model=MiniCPM-o-4.5-Realtime`（`config/chief.json` 可改）
 - 鉴权：WebSocket Upgrade 请求头 `Authorization: Bearer <MAP_API_KEY>`
-- 协议：`session.queue_done` → `session.init {payload:{}}` → `session.created` → `input.append {messages, streaming:true, generation, tts:{enabled:false}}` → `response.output.delta (kind=text)` → `response.done` → `session.close`
-- 实现：`companion/ws_client.py`（标准库 RFC 6455 客户端）+ `companion/remote_model.py`（`MiniCPMRealtimeAdapter`）；`model.provider = "minicpm_realtime"` 时启用
+- chat 协议：`session.queue_done` → `session.init {payload:{}}` → `session.created` → `input.append {messages, streaming:true, generation, tts:{enabled:false}}` → `response.output.delta (kind=text)` → `response.done` → `session.close`
+- 双工协议：`mode=audio` / `mode=video`，`session.init {system_prompt, config:{generate_audio, tts_enabled, length_penalty}}` → `input.append {audio (base64 f32le PCM 16kHz 单声道), video_frames (base64 JPEG，仅 video), force_listen, max_slice_nums}` → `response.output.delta {kind: listen|text|audio}`（音频 24kHz f32le PCM base64）→ `session.closed`；audio 会话上限 600s、video 300s
+- 实现：`companion/ws_client.py`（标准库 RFC 6455 客户端）+ `companion/remote_model.py`（`MiniCPMRealtimeAdapter`，chat）+ `companion/duplex.py`（`MiniCPMDuplexTransport` / `MockDuplexTransport`）；`model.provider = "minicpm_realtime"` 时启用
 - 离线记忆整理复用同一 `mode=chat` 接口（`model.offline` 覆盖 `max_tokens` 等参数）
-- 未配置 Key 时启动不会崩溃：状态条显示“未配置”，对话返回明确错误；主动接入远程后若排队/超时会以错误返回，不伪造成功
+- 未配置 Key 时启动不会崩溃：状态条显示“未配置”，对话/双工返回明确错误；主动接入远程后若排队/超时会以错误返回，不伪造成功
 
 ### 4. Embedding 选型与本地化
 
@@ -87,18 +92,59 @@ python run_chief.py --mock --reset          # 清空幕僚演示数据后重新�
 
 本地用 vLLM / SGLang / llama.cpp / Ollama / Xinference 暴露同形状 `/v1/embeddings` 即可。`provider` 支持 `remote_openai` / `siliconflow` / `local_openai` / `local` / `openai_compatible`（按 base_url 判断）/ `hash`（零下载兜底）。向量签名 `mode:model@endpoint` 变化会自动重建本地索引；控制台“记忆与模型”页可一键检查 Embedding 连接。
 
-### 5. 开发者控制台 `/chief` 看什么
+### 5. 人格标准协议 `chief.persona/v1` 与自定义人格
+
+人格不再是写死在代码里的文案，而是可校验、可导入导出的 JSON 文档（JSON Schema：`personas/persona.schema.json`；内置示例：`personas/*.persona.json`）：
+
+```json
+{
+  "schema": "chief.persona/v1",
+  "id": "analyst",
+  "name": "分析员",
+  "profile": { "mbti": "INTJ", "archetype": "严谨型", "tagline": "先看数据，再下判断。",
+               "traits": ["冷静", "结构化"], "strengths": ["结构化输出"], "shortcomings": ["不会寒暄"] },
+  "communication": { "tone": "严谨、简洁", "style_samples": ["结论先给，理由三条。"], "rules": ["不确定就直说。"] },
+  "capabilities": { "tags": ["资料检索"], "tools": ["local.summarize", "local.organize", "local.commit", "external.research"] },
+  "engine": { "type": "prompt", "persona_vector_id": null },
+  "presentation": { "color": "#2e6da4" },
+  "metadata": { "author": "your-name" }
+}
+```
+
+- **自定义方式**：把 `<id>.persona.json` 放进 `data/personas/`（配置 `chief.persona_dir`，热加载，无需重启），或在「人格试聘」页 JSON 编辑器里载入模板 / 导入文件 / 校验 / 保存；也可调用 API：`GET /api/chief/personas/schema`、`POST /api/chief/personas/validate`、`POST /api/chief/personas`、`PUT|DELETE /api/chief/personas/{id}`、`GET /api/chief/personas/{id}`（导出）。
+- **校验规则**：`schema` 固定 `chief.persona/v1`；`id` 小写 slug（内置 `linyan/adou/chenmo` 保留只读）；未知字段拒绝（扩展放 `extensions`）；`capabilities.tools` 只能从 `local.organize / local.summarize / local.commit / external.research` 选择；`engine.type` 在 v0.3 仅支持 `prompt`（`vector` 明确提示为后续预留）。
+- **即刻可用**：保存后的自定义人格会出现在列表中，可设为当前、发起试聘/录用，并自动用于对话、任务与实时双工；删除当前自定义人格会自动回退 `linyan`；无效文件不加载并在 `invalid_custom` 中报告。
+- 详细字段表与示例见 [docs/CHIEF_DEMO.md](docs/CHIEF_DEMO.md) 第 5 节。
+
+### 6. 实时双工（audio / video）与客户端流式输入接口
+
+- **页面**：`/chief` →「实时双工」：顶部固定「真实设备采集」栏，**先开哪个传感器就自动建立对应通道**（先开麦克风 → `audio` 通道；先开摄像头/屏幕 → `video` 通道并自动带音频；通道创建后不可中途切换），相机默认 1000ms 一帧（约 1 fps）；也可在左侧手动创建。运行中可开关 `audio` / `video` / `force_listen` / `max_slice_nums`，用本地模拟 PCM/JPEG 流或单次追加喂数据，实时查看 `output.listen / output.text / output.audio` 事件、文本输出与可选音频播放。
+- **创建**：`POST /api/chief/realtime/sessions`，body 示例：`{"mode":"video","persona_id":"linyan","inputs":{"audio":true,"video":true},"config":{"generate_audio":true,"tts_enabled":true,"max_slice_nums":1},"duration_seconds":300,"auto_continue":true}`。`duration_seconds` 缺省 600（audio）/300（video）；`auto_continue` 默认 `true`，到点或上游到上限时自动轮换新的上游会话继续，不关闭本地会话。**`video` 输入依赖 `audio` 输入**（官方全双工视频协议要求每次 `input.append` 都带音频，audio 关闭时不能打开 video）。
+- **动态开关**：`PATCH /api/chief/realtime/sessions/{id}/inputs`，body `{"audio":false}` / `{"video":false}` / `{"force_listen":true}` / `{"max_slice_nums":2}`；关闭的输入会被丢弃并返回 `{accepted:false, dropped:true, reason:"..._input_disabled"}`，不计错误。
+- **流式输入**：
+  - `POST /api/chief/realtime/sessions/{id}/input/audio`：`{"audio":"<base64 float32 小端 PCM，16kHz 单声道>"}`（单次 ≤512 KiB，解码字节数须为 4 的倍数）
+  - `POST /api/chief/realtime/sessions/{id}/input/video`：`{"video_frames":["<base64 JPEG>", ...]}`（仅 video 模式；单次 1–8 帧，每帧 ≤2 MiB）
+  - `POST /api/chief/realtime/sessions/{id}/input/append`：与官方 `input.append.input` 同形，可同时带 `audio` 与 `video_frames`（音视频对齐推荐）
+- **流式输出**：每个会话有独立事件环与 SSE：`GET /api/chief/realtime/sessions/{id}/stream?after=0`（或轮询 `.../events?after=0`）；事件类型包括 `session.created`、`queue`、`input.sent`、`inputs.updated`、`output.listen`、`output.text`、`output.audio`（24kHz 单声道 f32le PCM base64，含 `bytes/sample_rate/channels`）、`reconnecting`、`session.recreated`、`error`、`closed`。关闭：`POST .../close {reason}`。
+- **音频窗口与视频帧（重要）**：后端会把客户端音频分片（如 100ms 麦克风采集、模拟流或外部客户端分片）合并为约 **1 秒窗口（16,000 float32 = 64,000 字节）** 才发一次上游 `input.append`，并按最小间隔节流；因为 MiniCPM-o 4.5 全双工每个 `input.append` 对应一个约 1s 的 Omni-Flow 时间片，碎片直发会让模型数秒内推进几十步而被远端断开。**视频帧只随音频窗口发送**，默认每个窗口只带最新 1 帧（`model.duplex.video_frames_per_window=1`，旧帧丢弃），不会发出无音频的 `input.append`（上游会以 `backend_error` 关闭）；若只开了摄像头没有麦克风音频，等待 1 秒后后端会用 1s 静音窗口携带画面（`input.sent` 带 `silent:true`）。配置：`model.duplex.audio_window_seconds / audio_partial_flush_seconds / audio_min_interval_ms / video_frames_per_window`。
+- **断线自动重连与持续会话**：上游异常关闭/发送失败时保持本地 `session_id` 不变，状态转 `reconnecting` 并按 `reconnect_delay_ms × 次数` 最多重建 3 次（`reconnect_max_attempts`），成功后发 `session.recreated` 回到 `active`；重连期间客户端仍可继续追加输入（排队）。到单段时长时若 `auto_continue=true`（默认）则不关闭，而是轮换新上游会话（`reconnecting {rotating:true}` → `session.recreated {rotated:true}`，快照 `rotation_count` 递增）；新上游会话不保留旧上下文。WebSocket 使用非阻塞读写：连接超时 30s、队列等待 240s、发送超时 60s、单帧读取超时 60s；0.5s 空闲超时只约束新消息的开始，一旦读到帧头就按 60s 帧超时把整帧（含大音频输出帧）读完，防止帧中间超时导致字节流失步。
+- **Mock**：`--mock` 模式下双工由 `MockDuplexTransport` 模拟，输出事件带 `mock:true` 且文本明确写“Mock 双工模拟，非真实模型输出”，便于零 Key 验证协议/UI；真实质量需配置 `MAP_API_KEY` 后对接官方端点。
+- 完整协议与 Python 客户端示例见 [docs/CHIEF_DEMO.md](docs/CHIEF_DEMO.md) 第 5.4 节。
+
+### 7. 开发者控制台 `/chief` 看什么
 
 | 页签 | 内容 |
 | --- | --- |
 | **对话与任务** | 主会话、当前人格、意图路由（接话/立项）与命中记忆侧栏；示例问题覆盖“打招呼 / 回忆偏好 / 本地立项 / A2A 调研立项”；可强制通道 |
+| **实时双工** | 真实设备采集栏（先开哪个传感器就自动建立 audio/video 通道；相机默认 1 fps）；手动创建 audio/video 双工会话（默认单段时长 600s/300s，勾选「自动续接」持续对话）；运行中开关输入（音频/视频/force_listen/max_slice_nums）；模拟音频/视频流与单次追加；事件流、文本输出、可选音频播放、最近会话 |
 | **任务与审批** | 任务列表与详情、步骤状态机、出站载荷预览与批准/拒绝、ExternalJob 进度（含 `NEEDS_INPUT` 补充）、产物与结果隔离区、最终结果、取消任务 |
-| **人格试聘** | 林砚 / 阿豆 / 陈默三张 Persona Card；设为当前、发起试聘、独立试聘会话对话、录用/淘汰；显示“提示词人格 · Persona Vector 预留” |
+| **人格试聘** | 标准协议 `chief.persona/v1` 候选人卡片（内置/自定义）、设为当前、发起试聘、独立试聘会话对话、录用/淘汰；自定义人格 JSON 编辑器（模板/导入/校验/保存/编辑/删除） |
 | **A2A 连接** | 已登记 Agent（接口、卡片哈希、skills、能力、授权状态）、登记新 Agent Card URL、Grants 可撤销、ExternalJob 列表、出站审计链 |
 | **记忆与模型** | 模型/Embedding 配置与 Key 状态、Embedding 连接检查、选型说明、记忆检索、离线整理、长期记忆列表（Memory Inspector） |
 | 顶部状态条 | 模型 / Embedding / 人格 / SSE；SSE 实时刷新任务、审批、Job、审计、试聘与记忆，断开时自动轮询兜底 |
+| **后台调试台（页签 07）** | 与主控制台同一页面、同一浅色主题（`/chief#debug`，`/chief/debug` 为同页别名并自动切到该页签）：双工会话创建/切换、麦克风/摄像头/屏幕共享/模拟流/手动 base64 输入采集与流式写入、原始事件列表与导出、全局事件总线、任意 HTTP 请求回放（详见 docs/CHIEF_DEMO.md 7.1） |
 
-### 6. 幕僚 V3 关键流程与接口
+### 8. 幕僚 v0.3 关键流程与接口
 
 `POST /api/chief/chat` → 意图路由：
 
@@ -111,36 +157,39 @@ python run_chief.py --mock --reset          # 清空幕僚演示数据后重新�
 
 | 分类 | 接口 |
 | --- | --- |
-| 总览 | `GET /api/chief/health`、`GET /api/chief/bootstrap`、`GET /api/chief/system/status`、`POST /api/chief/system/probe`、`GET /api/chief/stream` |
-| 对话/人格 | `POST /api/chief/chat`、`GET /api/chief/personas`、`POST /api/chief/personas/active`、`GET/POST /api/chief/personas/trials`、`POST /api/chief/personas/trials/{id}/adopt`、`POST /api/chief/personas/trials/{id}/eliminate`、`GET /api/chief/sessions/main`、`GET /api/chief/sessions/{id}/messages` |
+| 总览 | `GET /api/chief/health`、`GET /api/chief/bootstrap`、`GET /api/chief/system/status`、`GET /api/chief/client-contract`（外部客户端接入契约）、`POST /api/chief/system/probe`、`GET /api/chief/stream` |
+| 对话/人格 | `POST /api/chief/chat`、`GET /api/chief/personas`、`GET /api/chief/personas/schema`、`GET /api/chief/personas/{id}`、`POST /api/chief/personas`、`PUT|DELETE /api/chief/personas/{id}`、`POST /api/chief/personas/validate`、`POST /api/chief/personas/active`、`GET/POST /api/chief/personas/trials`、`POST /api/chief/personas/trials/{id}/adopt`、`POST /api/chief/personas/trials/{id}/eliminate`、`GET /api/chief/sessions/main`、`GET /api/chief/sessions/{id}/messages` |
+| 实时双工 | `GET /api/chief/realtime/capabilities`、`GET/POST /api/chief/realtime/sessions`、`GET /api/chief/realtime/sessions/{id}`、`PATCH /api/chief/realtime/sessions/{id}/inputs`、`POST /api/chief/realtime/sessions/{id}/input/audio`、`POST /api/chief/realtime/sessions/{id}/input/video`、`POST /api/chief/realtime/sessions/{id}/input/append`、`GET /api/chief/realtime/sessions/{id}/events`、`GET /api/chief/realtime/sessions/{id}/stream`、`POST /api/chief/realtime/sessions/{id}/close` |
 | 任务/审批 | `GET /api/chief/tasks`、`GET /api/chief/tasks/{id}`、`POST /api/chief/tasks/{id}/cancel`、`GET /api/chief/approvals`、`POST /api/chief/approvals/{id}/approve`、`POST /api/chief/approvals/{id}/reject` |
 | A2A | `GET/POST /api/chief/agents`、`GET /api/chief/grants`、`POST /api/chief/grants/{id}/revoke`、`GET /api/chief/jobs`、`POST /api/chief/jobs/{id}/respond`、`GET /api/chief/audit`、`GET /api/chief/artifacts` |
 | 记忆 | `GET /api/chief/memories`、`GET /api/chief/memory/status`、`POST /api/chief/memory/search`、`POST /api/chief/memory/consolidate` |
 | 内置演示 A2A 服务 | `GET /demo-agent/.well-known/agent-card.json`、`POST /demo-a2a`（JSON-RPC 2.0） |
 
-### 7. 新增文件与配置
+### 9. 新增文件与配置
 
 | 路径 | 作用 |
 | --- | --- |
 | `run_chief.py` | 幕僚控制台启动入口（支持 `--mock` / `--config` / `--reset` / `--port`） |
-| `config/chief.json` / `config/chief.mock.json` / `.env.example` | 远程配置 / 零 Key 配置 / Key 模板 |
-| `companion/ws_client.py`、`companion/remote_model.py` | 标准库 WebSocket 客户端与 MiniCPM-o Realtime 适配器 |
-| `companion/embeddings.py` | 扩展为远程 / 本地 OpenAI 兼容 Embedding，环境变量密钥与自动重试 |
-| `companion/personas.py` | Persona Card、`PromptPersonaEngine`（Vector 预留） |
+| `config/chief.json` / `config/chief.mock.json` / `.env.example` | 远程配置（含 duplex 配置）/ 零 Key 配置 / Key 模板 |
+| `personas/persona.schema.json`、`personas/*.persona.json` | 人格标准协议 JSON Schema 与内置示例（林砚 / 阿豆 / 陈默） |
+| `companion/ws_client.py`、`companion/remote_model.py`、`companion/duplex.py` | 标准库 WebSocket 客户端、MiniCPM-o Realtime chat 适配器、audio/video 双工传输与 Mock 双工 |
+| `companion/embeddings.py` | 远程 / 本地 OpenAI 兼容 Embedding，环境变量密钥与自动重试 |
+| `companion/personas.py` | `chief.persona/v1` 校验/规范化、`PersonaRegistry` 自定义人格注册表、`PromptPersonaEngine`（Vector 预留） |
 | `companion/a2a.py`、`companion/demo_agent.py` | A2A 协议助手 / 出站脱敏 / 注入检测 / 演示 Research Agent |
-| `companion/chief*.py` | 幕僚服务：状态与人格、对话与记忆、任务与审批、A2A 与审计、执行器、HTTP 路由 |
-| `web/chief.html` / `web/chief.css` / `web/chief.js` | 幕僚开发者控制台页面 |
-| `tests/test_ws_remote.py`、`test_embeddings_remote.py`、`test_a2a.py`、`test_chief_api.py`、`test_chief_a2a.py` | 新增测试（原有 49 个 + 新增 31 个 = 80 个） |
-| `docs/CHIEF_DEMO.md` | 幕僚 V3 详细配置、选型、接口与边界说明 |
+| `companion/chief*.py` | 幕僚服务：状态与人格、对话与记忆、任务与审批、A2A 与审计、执行器、双工会话与流式输入、HTTP 路由 |
+| `web/chief.html` / `web/chief.css` / `web/chief.js` / `web/chief-debug.js` | 单页幕僚开发者控制台（含实时双工、自定义人格编辑器与「后台调试台」页签模块） |
+| `tests/test_ws_remote.py`、`test_embeddings_remote.py`、`test_a2a.py`、`test_chief_api.py`、`test_chief_a2a.py`、`test_persona_protocol.py`、`test_duplex_realtime.py`、`test_duplex_transport.py` | 新增测试（原有 49 个 + 新增 56 个 = 105 个） |
+| `docs/CHIEF_DEMO.md` | 幕僚 v0.3 详细配置、人格协议、双工接口与边界说明 |
+| `docs/CLIENT_API.md` | 外部用户级客户端接入契约：基础约定、CORS、接口清单、双工流式输入/输出、示例与边界 |
 
-### 8. 测试
+### 10. 测试
 
 ```powershell
 cd companion_demo
 python -m unittest discover -s tests -q
 ```
 
-覆盖：远程 Realtime WebSocket 协议（本地假服务）、远程/本地 Embedding 契约与 Key 隔离、A2A 8 状态映射与 Card 校验、提示词人格与试聘隔离、本地/外部任务全流程、审批拒绝/批准/Grant 复用、金丝雀脱敏、外部提示注入隔离、未知状态失败关闭、审计链篡改检测；原有 49 个旧版测试保持通过，**共 80 个测试**。
+覆盖：远程 Realtime chat WebSocket 协议（本地假服务）、远程/本地 Embedding 契约与 Key 隔离、A2A 8 状态映射与 Card 校验、标准人格协议校验/自定义人格 CRUD/热加载/试聘隔离、本地/外部任务全流程、审批拒绝/批准/Grant 复用、金丝雀脱敏、外部提示注入隔离、未知状态失败关闭、审计链篡改检测、audio/video 双工会话/输入开关/流式 PCM 与 JPEG 输入/事件 SSE/关闭生命周期与假 WebSocket 双工协议（含发送背压不误杀、大输出帧跨 0.5s 到达不丢帧边界/不误判关闭、发送失败自动重连、到点自动续接与关闭两种语义、视频帧必随音频发送/静音承载/视频依赖音频校验）；原有 49 个旧版测试保持通过，**共 105 个测试**。
 
 ---
 

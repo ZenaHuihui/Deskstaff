@@ -2,7 +2,8 @@
   "server": {
     "host": "127.0.0.1",
     "port": 8765,
-    "open_browser": true
+    "open_browser": true,
+    "cors_origins": []
   },
   "model": {
     "provider": "mock",
@@ -56,6 +57,7 @@
     "strict_egress": true,
     "demo_agent_enabled": true,
     "default_persona": "linyan",
+    "persona_dir": "data/personas",
     "seed_memories": true,
     "data_dir": "data/chief"
   },

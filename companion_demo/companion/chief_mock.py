@@ -1,4 +1,4 @@
-"""Deterministic mock model for the Chief of Staff demo (zero-key local mode).
+﻿"""Deterministic mock model for the Chief of Staff demo (zero-key local mode).
 
 It implements the same ``stream(messages, context, cancel_event)`` interface as
 the remote adapter. The ``context['chief_role']`` tells the mock which
@@ -133,24 +133,26 @@ class ChiefMockAdapter:
 
     # ------------------------------------------------------------------ chat
     def _chat(self, context: dict) -> str:
-        persona = get_persona(context.get("persona_id"))
+        persona = context.get("persona") if isinstance(context.get("persona"), dict) else get_persona(context.get("persona_id")).public()
+        pid = persona.get("id", "")
+        pname = persona.get("name", "幕僚")
         message = str(context.get("user_message") or "").strip()
         hits = context.get("memory_hits") or []
-        lower = message.lower()
         if any(word in message for word in ("你好", "在吗", "嗨", "早上好", "下午好", "晚上好")):
-            return {
+            builtin = {
                 "linyan": "在。先说要紧的那件事，我们直接推进。",
                 "adou": "在的在的！今天想先收拾哪件事？我负责递工具。",
                 "chenmo": "我在。不急，你先把最想处理的那件告诉我。",
-            }.get(persona.id, "我在，你说。")
+            }
+            return builtin.get(pid, f"在。我是{pname}，先说要紧的那件事。")
         if any(word in message for word in ("你是谁", "介绍一下你自己", "你叫什么")):
-            return f"我是{persona.name}，你的{persona.archetype}幕僚。{persona.tagline}"
+            return f"我是{pname}，你的{persona.get('archetype', '私人')}幕僚。{persona.get('tagline', '')}"
         if any(word in message for word in ("记得", "还记得", "昨天", "偏好", "习惯", "例会", "我的")):
             if hits:
                 content = str(hits[0].get("content") or "")
-                if persona.id == "adou":
+                if pid == "adou":
                     return f"记得记得，我小本本上写着呢：{content} 要接着弄吗？"
-                if persona.id == "chenmo":
+                if pid == "chenmo":
                     return f"我记得的：{content} 需要我帮你接着往下推进吗？"
                 return f"记得。{content} 你希望我现在接着处理，还是先列个下一步？"
             return "这件事我这里暂时没有可用的本地记忆，不想乱猜。你再给我一句关键信息？"
@@ -159,29 +161,30 @@ class ChiefMockAdapter:
                 "linyan": "先停两分钟。把当前这一步写下来，回来再继续，不必现在全部解决。",
                 "adou": "先歇口气，天塌下来也等喝完这口水再说。我帮你把进度留着。",
                 "chenmo": "听起来有点辛苦。要不要先只做最小的一步，剩下的我陪你慢慢理？",
-            }.get(persona.id, "先休息一下，我帮你记着进度。")
+            }.get(pid, "先休息一下，我帮你记着进度。")
         if "开会" in message or "会议" in message or "几点" in message:
             return {
                 "linyan": "记下。建议现在做三件事：确认时间、列出要同步的结论、准备一个可能被追问的问题。",
                 "adou": "会议雷达已亮！先把要讲的结论和可能被问到的点各写三条，场面就稳了。",
                 "chenmo": "我记着了。要不要我先帮你把会前要准备的内容列成一个小清单？",
-            }.get(persona.id)
+            }.get(pid)
         fallback = {
             "linyan": "收到。我的建议是先把目标缩成一句可验收的话，再决定下一步；需要的话我可以直接立项。",
             "adou": "听懂了。要不我们先挑最容易出结果的一小块动手？做完了再回来嘚瑟。",
             "chenmo": "我在听。要不要我帮你把这件事拆成两三个小步骤，我们按顺序来？",
-        }.get(persona.id, "我在听。要我帮你把它拆成下一步吗？")
+        }.get(pid, "我在听。要我帮你把它拆成下一步吗？")
         return fallback
 
     # --------------------------------------------------------------- compose
     def _compose(self, context: dict) -> str:
-        persona = get_persona(context.get("persona_id"))
+        persona = context.get("persona") if isinstance(context.get("persona"), dict) else get_persona(context.get("persona_id")).public()
+        pid = persona.get("id", "")
         objective = str(context.get("objective") or "").strip()
         artifacts = context.get("external_artifacts") or []
         sections = [f"# 幕僚交付：{objective[:80]}", ""]
-        if persona.id == "adou":
+        if pid == "adou":
             sections.append("先笑一秒：这事儿已经办完了，下面看正经结果。")
-        elif persona.id == "chenmo":
+        elif pid == "chenmo":
             sections.append("已按你的要求整理好，内容如下。")
         else:
             sections.append("结论先行，材料如下。")

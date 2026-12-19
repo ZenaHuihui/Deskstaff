@@ -1,8 +1,12 @@
 """End-to-end API tests for the Chief of Staff demo (mock model + hash embedding)."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import unittest
+import urllib.error
+import urllib.request
 
 from tests.chief_helpers import ChiefHarness
 
@@ -25,6 +29,37 @@ class ChiefApiTests(unittest.TestCase):
         code, js = self.h.request("GET", "/assets/chief.js")
         self.assertEqual(code, 200)
         self.assertIn("sendMainChat", js)
+        self.assertIn("toggleDuplexMic", js)
+        self.assertIn("toggleDuplexVideoCapture", js)
+        self.assertIn('id="duplex-mic-btn"', html)
+        self.assertIn('id="duplex-cam-btn"', html)
+        self.assertIn('id="duplex-screen-btn"', html)
+        self.assertIn('id="duplex-capture-preview"', html)
+        self.assertIn('id="duplex-sensor-bar"', html)
+        self.assertIn('id="duplex-capture-interval" type="number" min="200" max="5000" value="1000"', html)
+        self.assertIn('id="duplex-live-video"', html)
+        self.assertIn("ensureDuplexSessionForSensor", js)
+        self.assertIn("video 通道必须同时开启音频输入", js)
+        self.assertIn('/assets/chief-debug.js', html)
+        self.assertIn('data-tab="debug"', html)
+
+        # /chief/debug is an alias of the same single-page console (auto-opens the Debug tab)
+        code, debug_html = self.h.request("GET", "/chief/debug")
+        self.assertEqual(code, 200)
+        self.assertIn("后台调试台", debug_html)
+        self.assertIn('id="view-debug"', debug_html)
+        self.assertIn("/assets/chief-debug.js", debug_html)
+        self.assertIn("开启麦克风采集", debug_html)
+        code, debug_js = self.h.request("GET", "/assets/chief-debug.js")
+        self.assertEqual(code, 200)
+        self.assertIn("startMicCapture", debug_js)
+        self.assertIn("sendHttpConsole", debug_js)
+        self.assertIn("window.ChiefDebug", debug_js)
+        code, debug_css = self.h.request("GET", "/assets/chief.css")
+        self.assertEqual(code, 200)
+        self.assertIn(".dbg-event-list", debug_css)
+        code, gone = self.h.request("GET", "/assets/chief-debug.css")
+        self.assertEqual(code, 404)
 
         code, boot = self.h.request("GET", "/api/chief/bootstrap")
         self.assertEqual(code, 200)
@@ -51,6 +86,56 @@ class ChiefApiTests(unittest.TestCase):
         self.assertEqual(card["supportedInterfaces"][0]["protocolBinding"], "JSONRPC")
         self.assertEqual(card["supportedInterfaces"][0]["protocolVersion"], "1.0")
         self.assertTrue(card["supportedInterfaces"][0]["url"].endswith("/demo-a2a"))
+
+    def test_connection_aborted_noise_is_suppressed(self):
+        buf = io.StringIO()
+        try:
+            raise ConnectionAbortedError(10053, "你的主机中的软件中止了一个已建立的连接")
+        except ConnectionAbortedError:
+            with contextlib.redirect_stderr(buf):
+                self.h.httpd.handle_error(None, ("127.0.0.1", 0))
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_external_client_contract_and_local_cors(self):
+        code, contract = self.h.request("GET", "/api/chief/client-contract")
+        self.assertEqual(code, 200)
+        self.assertEqual(contract["service"], "chief-of-staff-backend")
+        self.assertEqual(contract["version"], "0.3.0")
+        self.assertIn("external user-facing", contract["audience"])
+        self.assertIn("developer console", contract["audience"])
+        paths = {(ep["method"], ep["path"]) for ep in contract["endpoints"]}
+        for expected in (
+            ("POST", "/api/chief/chat"),
+            ("GET", "/api/chief/personas/schema"),
+            ("POST", "/api/chief/realtime/sessions"),
+            ("PATCH", "/api/chief/realtime/sessions/{id}/inputs"),
+            ("POST", "/api/chief/realtime/sessions/{id}/input/append"),
+            ("GET", "/api/chief/realtime/sessions/{id}/stream?after=0"),
+            ("POST", "/api/chief/realtime/sessions/{id}/close"),
+            ("GET", "/api/chief/stream"),
+        ):
+            self.assertIn(expected, paths)
+        self.assertEqual(contract["realtime"]["audio_input"]["sample_rate"], 16000)
+        self.assertEqual(contract["realtime"]["audio_output"]["sample_rate"], 24000)
+        self.assertTrue(contract["base_url"].startswith("http://127.0.0.1:"))
+
+        # preflight from a local web/Hosted client origin is allowed
+        req = urllib.request.Request(self.h.base + "/api/chief/health", method="OPTIONS",
+                                     headers={"Origin": "http://localhost:3000", "Access-Control-Request-Method": "POST"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 204)
+            self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "http://localhost:3000")
+            self.assertIn("PATCH", resp.headers.get("Access-Control-Allow-Methods", ""))
+            self.assertIn("Last-Event-ID", resp.headers.get("Access-Control-Allow-Headers", ""))
+
+        # actual request from loopback and Tauri origins gets ACAO; public origins do not
+        for origin in ("http://127.0.0.1:5173", "tauri://localhost", "http://tauri.localhost"):
+            req = urllib.request.Request(self.h.base + "/api/chief/health", headers={"Origin": origin})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), origin)
+        req = urllib.request.Request(self.h.base + "/api/chief/health", headers={"Origin": "https://evil.example"})
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            self.assertIsNone(resp.headers.get("Access-Control-Allow-Origin"))
 
     def test_prompt_persona_switch_and_trial_isolation(self):
         # default prompt persona: 林砚

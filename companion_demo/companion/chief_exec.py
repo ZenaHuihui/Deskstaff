@@ -371,6 +371,7 @@ class ChiefExecMixin:
             "chief_role": "compose",
             "objective": task["objective"],
             "persona_id": task["persona_id"],
+            "persona": self.persona_registry.get(task["persona_id"]).public(),
             "external_artifacts": external_ctx,
             "memory_hits": hits,
         }

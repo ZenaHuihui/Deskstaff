@@ -207,7 +207,7 @@ def parse_agent_card(card: dict, card_url: str) -> dict:
         chosen = {"url": url, "protocolBinding": binding, "protocolVersion": version}
         break
     if not chosen:
-        raise ValueError("Agent Card 未声明可用的 JSONRPC + A2A v1.0 接口，V3.0 不做协议降级")
+        raise ValueError("Agent Card 未声明可用的 JSONRPC + A2A v1.0 接口，v0.3 不做协议降级")
 
     raw_skills = card.get("skills") if isinstance(card.get("skills"), list) else []
     skills = []

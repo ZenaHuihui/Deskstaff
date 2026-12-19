@@ -28,6 +28,7 @@ class ChiefHarness:
                 "external_poll_interval_ms": 60,
                 "external_timeout_seconds": 8,
                 "data_dir": str(self.data_dir),
+                "persona_dir": str(Path(self.tmp.name) / "personas"),
                 "approval_ttl_seconds": 3600,
             },
         })
@@ -40,10 +41,11 @@ class ChiefHarness:
         self.thread = threading.Thread(target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
         self.thread.start()
 
-    def request(self, method: str, path: str, body=None, timeout: float = 15.0):
+    def request(self, method: str, path: str, body=None, timeout: float = 15.0, headers=None):
         data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
-        headers = {"Content-Type": "application/json"} if body is not None else {}
-        req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
+        merged = {"Content-Type": "application/json"} if body is not None else {}
+        merged.update(headers or {})
+        req = urllib.request.Request(self.base + path, data=data, headers=merged, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as response:
                 raw = response.read()

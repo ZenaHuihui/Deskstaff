@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>幕僚 · Chief of Staff — 开发者控制台</title>
+  <title>幕僚 · Chief of Staff v0.3 — 开发者控制台</title>
   <link rel="stylesheet" href="/assets/chief.css">
 </head>
 <body>
@@ -13,16 +13,18 @@
       <div class="brand-mark">幕</div>
       <div>
         <h1>幕僚 <span>Chief of Staff</span></h1>
-        <p>智能体开发者控制台 · V3.0</p>
+        <p>智能体开发者控制台 · v0.3</p>
       </div>
     </div>
-    <div class="dev-note">开发者级调试界面：展示编排、A2A 协议、审批、审计与记忆后端；面向用户的桌面客户端是另一套独立界面。</div>
+    <div class="dev-note">本页面仅是开发者控制台，不是用户级前端。真正的用户级前端/客户端是独立程序，通过 HTTP / SSE 接口调用本后端；本控制台只用于联调、观察与验收。</div>
     <nav class="nav" id="nav">
       <button data-tab="chat" class="active"><span class="num">01</span>对话与任务</button>
-      <button data-tab="tasks"><span class="num">02</span>任务与审批<em id="badge-approvals" class="nav-badge hidden">0</em></button>
-      <button data-tab="personas"><span class="num">03</span>人格试聘</button>
-      <button data-tab="a2a"><span class="num">04</span>A2A 连接</button>
-      <button data-tab="knowledge"><span class="num">05</span>记忆与模型</button>
+      <button data-tab="duplex"><span class="num">02</span>实时双工<em class="nav-dot hidden" id="badge-duplex"></em></button>
+      <button data-tab="tasks"><span class="num">03</span>任务与审批<em id="badge-approvals" class="nav-badge hidden">0</em></button>
+      <button data-tab="personas"><span class="num">04</span>人格试聘</button>
+      <button data-tab="a2a"><span class="num">05</span>A2A 连接</button>
+      <button data-tab="knowledge"><span class="num">06</span>记忆与模型</button>
+      <button data-tab="debug"><span class="num">07</span>后台调试台<em class="nav-dev">DEV</em></button>
     </nav>
     <div class="side-card" id="side-card">
       <div class="side-row"><span>主模型</span><b id="side-model">—</b></div>
@@ -97,7 +99,93 @@
       </div>
     </section>
 
-    <!-- 02 Tasks -->
+    <!-- 02 Duplex -->
+    <section id="view-duplex" class="view">
+      <div class="duplex-grid">
+        <div class="panel duplex-config-panel">
+          <div class="panel-head"><div><h3>创建实时双工会话</h3><span class="muted" id="duplex-cap-hint">MiniCPM-o-4.5-Realtime · mode=audio / video</span></div></div>
+          <form id="duplex-form" class="form-grid">
+            <label class="field">模式
+              <select id="duplex-mode">
+                <option value="audio">audio · 音频双工（≤600s）</option>
+                <option value="video">video · 视频双工（≤300s）</option>
+              </select>
+            </label>
+            <label class="field">人格<select id="duplex-persona"></select></label>
+            <label class="field">单段时长（秒，≤600/300）<input id="duplex-duration" type="number" min="1" max="600" value="600"></label>
+            <label class="field">max_slice_nums<input id="duplex-slice" type="number" min="1" max="9" value="1"></label>
+            <div class="field full"><span>持续会话</span>
+              <div class="checks"><label><input id="duplex-auto-continue" type="checkbox" checked> 到达单段时长后自动续接上游会话，不断开本地会话（音频每 600s / 视频每 300s 轮换一次，模型不保留轮换前的上下文）</label></div>
+            </div>
+            <div class="field full"><span>输入开关（创建后仍可动态开关）</span>
+              <div class="checks">
+                <label><input id="duplex-input-audio" type="checkbox" checked> 音频输入 audio（base64 f32le PCM 16kHz 单声道）</label>
+                <label><input id="duplex-input-video" type="checkbox"> 视频输入 video_frames（base64 JPEG，仅 video 模式）</label>
+              </div>
+            </div>
+            <div class="field full"><span>输出配置</span>
+              <div class="checks"><label><input id="duplex-out-audio" type="checkbox" checked> 生成文本 + 语音（generate_audio / tts_enabled）</label></div>
+            </div>
+            <label class="field full">补充系统提示词（可选）
+              <textarea id="duplex-extra-prompt" rows="2" maxlength="2000" placeholder="追加在人格提示词之后的调用方指令"></textarea>
+            </label>
+            <div class="field full form-actions">
+              <button class="btn primary" type="submit" id="duplex-create-btn">手动创建双工会话</button>
+              <span id="duplex-create-hint" class="muted">也可直接点下方传感器按钮：先开麦克风 = audio 通道，先开摄像头/屏幕 = video 通道（自动含音频）；通道模式创建后不可中途切换</span>
+            </div>
+          </form>
+        </div>
+        <div class="panel duplex-session-panel">
+          <div class="panel-head">
+            <div><h3>当前双工会话</h3><span class="muted" id="duplex-session-sub">尚未创建会话</span></div>
+            <div class="head-actions"><button class="btn danger small hidden" id="duplex-close-btn" type="button">关闭会话</button></div>
+          </div>
+          <div id="duplex-sensor-bar" class="duplex-controls">
+            <div class="control-row"><span class="muted">真实设备采集（先开哪个传感器就建立哪种通道）</span>
+              <button class="btn small" id="duplex-mic-btn" type="button">打开麦克风（audio 通道）</button>
+              <button class="btn small" id="duplex-cam-btn" type="button">打开摄像头（video 通道）</button>
+              <button class="btn small" id="duplex-screen-btn" type="button">共享屏幕（video 通道）</button>
+              <label class="inline-field">帧间隔 ms <input id="duplex-capture-interval" type="number" min="200" max="5000" value="1000" style="width:64px"></label>
+              <label class="inline-field">JPEG 宽 <input id="duplex-capture-width" type="number" min="64" max="1280" value="320" style="width:64px"></label>
+            </div>
+            <div id="duplex-capture-preview" class="duplex-capture-preview hidden">
+              <video id="duplex-capture-video" muted playsinline></video>
+              <img id="duplex-capture-frame" alt="last frame">
+            </div>
+            <div class="muted" id="duplex-capture-state">尚未建立会话：点击上方按钮，先打开的传感器会决定 audio / video 通道（需要 localhost/HTTPS 与浏览器授权）</div>
+          </div>
+          <div id="duplex-live-controls" class="duplex-controls hidden">
+            <div class="control-row"><span class="muted">实时开关</span>
+              <label class="switch"><input id="duplex-live-audio" type="checkbox"> 音频输入</label>
+              <label class="switch"><input id="duplex-live-video" type="checkbox"> 视频输入</label>
+              <label class="switch"><input id="duplex-live-force" type="checkbox"> force_listen</label>
+              <label class="inline-field">max_slice_nums <input id="duplex-live-slice" type="number" min="1" max="9"></label>
+            </div>
+            <div class="control-row"><span class="muted">模拟数据流</span>
+              <button class="btn small" id="duplex-feed-audio-btn" type="button">开始模拟音频流</button>
+              <button class="btn small" id="duplex-feed-video-btn" type="button">开始模拟视频流</button>
+              <button class="btn ghost small" id="duplex-send-one-btn" type="button">手动追加一帧（audio+video）</button>
+            </div>
+            <div class="muted" id="duplex-feed-stats">本次连接已发送：音频 0 次 / 视频 0 帧</div>
+          </div>
+          <div class="duplex-meta" id="duplex-meta"></div>
+          <div class="duplex-main">
+            <div class="duplex-transcript-wrap">
+              <h4>文本输出（output.text）</h4>
+              <div id="duplex-transcript" class="duplex-transcript"><span class="muted">会话创建后，模型的文字增量会实时显示在这里。</span></div>
+            </div>
+            <div class="duplex-events-wrap">
+              <div class="head-actions"><h4>事件流</h4><label class="inline-field"><input type="checkbox" id="duplex-play-audio"> 播放 audio 输出（24k f32le PCM）</label></div>
+              <div id="duplex-events" class="duplex-events"></div>
+            </div>
+          </div>
+          <div class="section-title" style="margin-top:12px">最近会话</div>
+          <div id="duplex-session-list" class="duplex-session-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 Tasks -->
     <section id="view-tasks" class="view">
       <div class="tasks-grid">
         <div class="panel task-list-panel">
@@ -114,6 +202,35 @@
     <section id="view-personas" class="view">
       <div class="persona-banner panel" id="persona-active-banner"></div>
       <div class="persona-grid" id="persona-grid"></div>
+      <div class="panel persona-editor-panel">
+        <div class="panel-head">
+          <div><h3>自定义人格 · 标准协议 chief.persona/v1</h3><span class="muted">粘贴 / 导入 JSON 人格定义；内置 id（linyan / adou / chenmo）保留；保存后立即出现在上方列表，可试聘、设为当前、参与任务与双工。</span></div>
+          <div class="head-actions">
+            <button class="btn ghost small" id="btn-persona-template" type="button">载入示例模板</button>
+            <button class="btn ghost small" id="btn-persona-schema" type="button">查看协议 Schema</button>
+          </div>
+        </div>
+        <div class="persona-editor-grid">
+          <div>
+            <div class="head-actions" style="margin-bottom:6px">
+              <label class="btn small" for="persona-file-input">导入 JSON 文件</label>
+              <input id="persona-file-input" type="file" accept=".json,application/json" class="hidden">
+              <span id="persona-edit-hint" class="muted">尚未编辑</span>
+            </div>
+            <textarea id="persona-json" class="persona-json" rows="14" spellcheck="false" placeholder='{"schema":"chief.persona/v1", ... }'></textarea>
+            <div class="form-actions" style="margin-top:8px">
+              <button class="btn small" id="btn-persona-validate" type="button">校验协议</button>
+              <button class="btn primary small" id="btn-persona-save" type="button">保存自定义人格</button>
+              <button class="btn ghost small hidden" id="btn-persona-cancel-edit" type="button">退出编辑</button>
+            </div>
+          </div>
+          <div>
+            <div class="muted" style="margin-bottom:4px">校验 / Schema 结果</div>
+            <pre id="persona-validate-result" class="persona-result">尚未校验</pre>
+            <div class="muted" id="persona-dir-hint"></div>
+          </div>
+        </div>
+      </div>
       <div class="panel trials-panel">
         <div class="panel-head">
           <div><h3>试聘会话</h3><span class="muted">独立 session_id 与临时记忆命名空间 · 不写长期记忆 · 淘汰即销毁</span></div>
@@ -197,9 +314,184 @@
         <div id="memory-list" class="memory-list"></div>
       </div>
     </section>
+    <!-- 07 Debug (developer-only, same page/theme) -->
+    <section id="view-debug" class="view">
+      <div class="panel dbg-head">
+        <div>
+          <h3>后台调试台</h3>
+          <p class="muted">Duplex 输入采集 · 流式写入 · 原始事件 · 全局总线 · HTTP 回放（开发者内部使用，非用户界面）</p>
+        </div>
+        <div class="dbg-pills">
+          <span id="dbg-pill-model" class="dbg-pill">model…</span>
+          <span id="dbg-pill-duplex" class="dbg-pill">duplex…</span>
+          <span id="dbg-pill-sse" class="dbg-pill">SSE…</span>
+          <span id="dbg-pill-version" class="dbg-pill">version…</span>
+        </div>
+      </div>
+      <div class="dbg-grid">
+        <!-- A. session create / list -->
+        <section class="dbg-panel">
+          <h2>A. 双工会话（POST /api/chief/realtime/sessions）</h2>
+          <form id="dbg-session-form" class="dbg-form">
+            <label>mode <select id="dbg-mode"><option value="audio">audio</option><option value="video">video</option></select></label>
+            <label>persona <select id="dbg-persona"></select></label>
+            <label>duration_seconds <input id="dbg-duration" type="number" min="1" max="600" value="600"></label>
+            <label><span>auto_continue</span> <input id="dbg-auto-continue" type="checkbox" checked></label>
+            <label>length_penalty <input id="dbg-length-penalty" type="number" step="0.05" value="1.0"></label>
+            <label>max_slice_nums <input id="dbg-slices" type="number" min="1" max="9" value="1"></label>
+            <div class="dbg-check-row">
+              <label><input id="dbg-audio-in" type="checkbox" checked> inputs.audio</label>
+              <label><input id="dbg-video-in" type="checkbox"> inputs.video</label>
+              <label><input id="dbg-out-audio" type="checkbox" checked> outputs.audio</label>
+              <label><input id="dbg-force-listen" type="checkbox"> force_listen</label>
+            </div>
+            <label>system_prompt（追加到人格提示词之后，可空）
+              <textarea id="dbg-system-prompt" rows="2" placeholder="调用方补充指令"></textarea>
+            </label>
+            <label>voice.ref_audio_base64（可选，PCM base64）
+              <textarea id="dbg-voice-ref" rows="1" placeholder="留空表示不使用参考音频"></textarea>
+            </label>
+            <button type="submit" id="dbg-create-btn" class="dbg-primary">创建会话</button>
+          </form>
+          <div class="dbg-toolbar">
+            <button id="dbg-sessions-refresh" type="button">刷新会话列表</button>
+            <span id="dbg-create-result" class="dbg-muted"></span>
+          </div>
+          <div id="dbg-session-list" class="dbg-list"></div>
+        </section>
+
+        <!-- B. input capture -->
+        <section class="dbg-panel">
+          <h2>B. 输入采集 &amp; 流式写入</h2>
+          <div id="dbg-active-brief" class="dbg-kv"></div>
+          <div class="dbg-row">
+            <button id="dbg-mic-start" type="button">开启麦克风采集</button>
+            <button id="dbg-mic-stop" type="button" disabled>停止麦克风</button>
+            <button id="dbg-cam-start" type="button">开启摄像头采集</button>
+            <button id="dbg-cam-stop" type="button" disabled>停止摄像头</button>
+            <button id="dbg-screen-start" type="button">开启屏幕共享帧</button>
+            <button id="dbg-screen-stop" type="button" disabled>停止屏幕共享</button>
+          </div>
+          <div class="dbg-inline-fields">
+            <label>音频分片 ms <input id="dbg-audio-chunk-ms" type="number" min="20" max="1000" value="100"></label>
+            <label>视频帧间隔 ms <input id="dbg-frame-interval-ms" type="number" min="200" max="5000" value="1000"></label>
+            <label>JPEG 宽 px <input id="dbg-frame-width" type="number" min="64" max="1280" value="320"></label>
+            <label>JPEG 质量 <input id="dbg-jpeg-quality" type="number" min="0.1" max="0.95" step="0.05" value="0.6"></label>
+          </div>
+          <div class="dbg-preview-wrap">
+            <video id="dbg-video-preview" muted playsinline></video>
+            <img id="dbg-last-frame" alt="last frame">
+          </div>
+          <div class="dbg-row">
+            <button id="dbg-synth-audio-toggle" type="button">开始模拟音频流</button>
+            <button id="dbg-synth-video-toggle" type="button">开始模拟视频流</button>
+            <button id="dbg-send-one" type="button">单次追加 audio(+video)</button>
+          </div>
+          <div class="dbg-two">
+            <div>
+              <h3>手动音频 PCM（base64 float32 16k mono）</h3>
+              <textarea id="dbg-manual-audio" rows="3" placeholder="粘贴 base64（f32le PCM 16k mono）"></textarea>
+              <button id="dbg-send-manual-audio" type="button">发送音频</button>
+            </div>
+            <div>
+              <h3>手动 JPEG 帧（可多选，≤8 帧/次）</h3>
+              <input id="dbg-frame-files" type="file" accept="image/jpeg" multiple>
+              <button id="dbg-send-files" type="button">发送所选帧</button>
+            </div>
+          </div>
+          <div id="dbg-input-stats" class="dbg-kv"></div>
+          <pre id="dbg-input-log" class="dbg-pre"></pre>
+        </section>
+
+        <!-- C. live controls + session raw events -->
+        <section class="dbg-panel dbg-span-2">
+          <h2>C. 会话实时开关 / 输出文本 / 原始事件流</h2>
+          <div id="dbg-live-controls" class="dbg-controls">
+            <label><input id="dbg-live-audio" type="checkbox"> audio</label>
+            <label><input id="dbg-live-video" type="checkbox"> video</label>
+            <label><input id="dbg-live-force" type="checkbox"> force_listen</label>
+            <label>max_slice_nums <input id="dbg-live-slices" type="number" min="1" max="9"></label>
+            <button id="dbg-patch-inputs" type="button" class="dbg-primary">PATCH /inputs</button>
+            <button id="dbg-close-session" type="button" class="dbg-danger">POST /close</button>
+            <button id="dbg-refresh-session" type="button">刷新会话快照</button>
+            <button id="dbg-poll-events" type="button">轮询 /events</button>
+          </div>
+          <div id="dbg-session-kv" class="dbg-kv"></div>
+          <div class="dbg-two">
+            <div>
+              <div class="dbg-toolbar"><b>输出文本（output.text 累积）</b><button id="dbg-transcript-clear" type="button">清空</button></div>
+              <pre id="dbg-transcript" class="dbg-pre dbg-pre-tall"></pre>
+            </div>
+            <div>
+              <div class="dbg-toolbar">
+                <select id="dbg-event-filter">
+                  <option value="">全部事件</option>
+                  <option value="session.created">session.created</option>
+                  <option value="queue">queue</option>
+                  <option value="input.sent">input.sent</option>
+                  <option value="inputs.updated">inputs.updated</option>
+                  <option value="output.listen">output.listen</option>
+                  <option value="output.text">output.text</option>
+                  <option value="output.audio">output.audio</option>
+                  <option value="reconnecting">reconnecting</option>
+                  <option value="session.recreated">session.recreated</option>
+                  <option value="error">error</option>
+                  <option value="closed">closed</option>
+                </select>
+                <input id="dbg-event-search" type="text" placeholder="过滤 type / JSON 片段">
+                <label><input id="dbg-event-pause" type="checkbox"> 暂停刷新</label>
+                <button id="dbg-events-clear" type="button">清空</button>
+                <button id="dbg-events-export" type="button">导出 JSON</button>
+              </div>
+              <div id="dbg-event-list" class="dbg-event-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- D. global event bus -->
+        <section class="dbg-panel">
+          <h2>D. 全局事件总线 /api/chief/stream</h2>
+          <div class="dbg-toolbar">
+            <input id="dbg-global-search" type="text" placeholder="过滤 type / JSON">
+            <label><input id="dbg-global-pause" type="checkbox"> 暂停</label>
+            <button id="dbg-global-clear" type="button">清空</button>
+            <span id="dbg-global-state" class="dbg-muted">连接中…</span>
+          </div>
+          <div id="dbg-global-events" class="dbg-event-list dbg-event-list-tall"></div>
+        </section>
+
+        <!-- E. raw HTTP -->
+        <section class="dbg-panel">
+          <h2>E. 原始 HTTP 调试器 <span class="dbg-muted">（支持 {{session_id}} 占位符）</span></h2>
+          <div class="dbg-toolbar">
+            <select id="dbg-preset"></select>
+            <button id="dbg-preset-load" type="button">载入 preset</button>
+          </div>
+          <div class="dbg-toolbar">
+            <select id="dbg-http-method"><option>GET</option><option>POST</option><option>PATCH</option><option>PUT</option><option>DELETE</option></select>
+            <input id="dbg-http-path" type="text" value="/api/chief/health" spellcheck="false">
+            <button id="dbg-http-send" type="button" class="dbg-primary">发送</button>
+            <button id="dbg-http-clear" type="button">清空响应</button>
+          </div>
+          <textarea id="dbg-http-body" rows="4" placeholder="JSON body（GET 可留空）" spellcheck="false"></textarea>
+          <div id="dbg-http-meta" class="dbg-muted"></div>
+          <pre id="dbg-http-response" class="dbg-pre dbg-pre-tall"></pre>
+        </section>
+
+        <!-- F. external client contract -->
+        <section class="dbg-panel dbg-span-2">
+          <h2>F. 外部客户端接入（真正的用户级前端/客户端是外部程序）</h2>
+          <p class="muted" style="margin:0 0 6px">本控制台只做开发者联调；用户级客户端通过下列 HTTP / SSE 接口访问后端。机器可读契约：<code>GET /api/chief/client-contract</code>，详细文档：<code>docs/CLIENT_API.md</code>。</p>
+          <div id="dbg-client-contract" class="dbg-kv"></div>
+          <pre id="dbg-client-endpoints" class="dbg-pre"></pre>
+        </section>
+      </div>
+      <div id="dbg-toast" class="dbg-toast hidden" role="status"></div>
+    </section>
   </main>
 </div>
 <div id="toast" class="toast hidden" role="status"></div>
 <script src="/assets/chief.js"></script>
+<script src="/assets/chief-debug.js"></script>
 </body>
 </html>

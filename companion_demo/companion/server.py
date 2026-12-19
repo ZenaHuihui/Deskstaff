@@ -35,14 +35,25 @@ class CompanionHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def handle_error(self, request, client_address):
+        """Suppress benign client-disconnect noise (browser closing SSE / reloading pages)."""
+        import sys
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionError, TimeoutError, OSError)):
+            return
+        super().handle_error(request, client_address)
+
     def __init__(self, address, service: CompanionService, web_dir: Path = WEB_DIR, verbose: bool = False,
-                 chief=None, demo_agent=None):
+                 chief=None, demo_agent=None, cors_origins=None):
         super().__init__(address, CompanionHandler)
         self.service = service
         self.chief = chief
         self.demo_agent = demo_agent
         self.web_dir = Path(web_dir)
         self.verbose = verbose
+        self.cors_origins = {str(item).rstrip("/") for item in (cors_origins or []) if str(item).strip()} | {
+            "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost",
+        }
         self.stop_event = threading.Event()
 
 
@@ -55,12 +66,47 @@ class CompanionHandler(BaseHTTPRequestHandler):
         if getattr(self.server, "verbose", False):
             super().log_message(fmt, *args)
 
+    def handle(self):
+        # BaseHTTPRequestHandler.handle_one_request lets Windows ConnectionAbortedError
+        # (WinError 10053) escape when a browser reloads/closes SSE connections.
+        try:
+            super().handle()
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError, ConnectionError, TimeoutError):
+            self.close_connection = True
+
+    # ------------------------------------------------ CORS for external clients
+    def _cors_origin(self):
+        """Allow loopback web clients (any port) and Tauri desktop clients; never public origins."""
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        if not origin:
+            return None
+        if origin in getattr(self.server, "cors_origins", set()):
+            return origin
+        try:
+            parts = urlsplit(origin)
+        except ValueError:
+            return None
+        if parts.scheme in {"http", "https"} and (parts.hostname or "").lower() in {"localhost", "127.0.0.1", "::1"}:
+            return origin
+        return None
+
+    def _write_cors_headers(self):
+        origin = self._cors_origin()
+        if not origin:
+            return
+        self.send_header("Access-Control-Allow-Origin", origin)
+        self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Last-Event-ID, Authorization")
+        self.send_header("Access-Control-Max-Age", "600")
+
     def _send_bytes(self, status: int, body: bytes, content_type: str, cache: str = "no-store"):
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._write_cors_headers()
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -93,7 +139,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
     def _serve_static(self, path: str):
         if path in {"/", "/index.html"}:
             file_path = self.server.web_dir / "index.html"
-        elif path in {"/chief", "/chief/", "/chief.html"}:
+        elif path in {"/chief", "/chief/", "/chief.html", "/chief/debug", "/chief/debug/", "/chief-debug.html"}:
             file_path = self.server.web_dir / "chief.html"
         elif path.startswith("/assets/"):
             name = path[len("/assets/"):]
@@ -126,6 +172,7 @@ class CompanionHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-cache, no-transform")
             self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
+            self._write_cors_headers()
             self.end_headers()
             self.wfile.write(b": connected to companion lab\n\n")
             self.wfile.flush()
@@ -167,6 +214,12 @@ class CompanionHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         self._dispatch("DELETE")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self._write_cors_headers()
+        self.end_headers()
 
     def _dispatch(self, method: str):
         parsed = urlsplit(self.path)
@@ -395,9 +448,10 @@ class CompanionHandler(BaseHTTPRequestHandler):
 
 
 def create_server(service: CompanionService, host: str = "127.0.0.1", port: int = 8765,
-                  verbose: bool = False, web_dir: Path = WEB_DIR, chief=None, demo_agent=None) -> CompanionHTTPServer:
+                  verbose: bool = False, web_dir: Path = WEB_DIR, chief=None, demo_agent=None,
+                  cors_origins=None) -> CompanionHTTPServer:
     httpd = CompanionHTTPServer((host, int(port)), service, web_dir=web_dir, verbose=verbose,
-                                chief=chief, demo_agent=demo_agent)
+                                chief=chief, demo_agent=demo_agent, cors_origins=cors_origins)
     if chief is not None and demo_agent is not None:
         actual_port = httpd.server_address[1]
         try:

@@ -47,10 +47,12 @@ const LEVEL_CLASS = { L0: 'gray', L1: 'blue', L2: 'amber', L3: 'red', L4: 'red' 
 const MEMORY_TYPE = { semantic: ['语义', 'blue'], episodic: ['情景', 'purple'], procedural: ['程序性', 'green'] };
 const TAB_INFO = {
   chat: ['对话与任务', '实时对话 / 立项分流 / 审批与外部委派'],
+  duplex: ['实时双工', 'MiniCPM-o-4.5-Realtime audio / video 双工 · 输入开关 · 流式输入与输出'],
   tasks: ['任务与审批', '显式任务状态机 · 出站知情同意 · 外部任务生命周期 · 结果隔离区'],
-  personas: ['人格试聘', '提示词人格（Persona Vector 预留）· 独立试聘会话 · 可用即录用，不用即销毁'],
+  personas: ['人格试聘', '标准协议 chief.persona/v1 · 自定义人格 · 独立试聘会话 · 可用即录用，不用即销毁'],
   a2a: ['A2A 连接', 'A2A v1.0 · Agent Card · Egress Gate · ExternalJob · 哈希链审计'],
   knowledge: ['记忆与模型', '远程 MiniCPM-o-4.5-Realtime · 远程 Embedding（本地契约兼容）· 长期记忆'],
+  debug: ['后台调试台', 'Duplex 输入采集 · 流式写入 · 原始事件 · 全局总线 · HTTP 回放（开发者内部使用）'],
 };
 
 const state = {
@@ -59,6 +61,10 @@ const state = {
   mainSession: null, mainMessages: [], selectedTaskId: null, selectedTask: null,
   selectedTrialId: null, trialMessages: [], activeTab: 'chat', busy: {}, lastIntent: null, lastHits: [],
   probe: null, memorySearch: null, sse: 'connecting',
+  duplexCapabilities: null, duplexSessions: [], duplexCurrent: null, duplexEvents: [], duplexTranscript: '',
+  duplexSource: null, duplexFeed: { audio: false, video: false, audioTimer: null, videoTimer: null, audioSent: 0, videoSent: 0 },
+  duplexCapture: { mic: null, camera: null, screen: null, lastError: '' },
+  personaEditingId: null, personaSchema: null, personaCustomDir: '',
 };
 
 function fmtTime(ts) {
@@ -68,6 +74,15 @@ function fmtTime(ts) {
   return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 }
 function shortHash(s, n = 12) { return s ? String(s).slice(0, n) + (String(s).length > n ? '…' : '') : '—'; }
+function b64Bytes(b64) { if (!b64) return 0; const s = String(b64); const pad = s.endsWith('==') ? 2 : (s.endsWith('=') ? 1 : 0); return Math.max(0, Math.floor(s.length * 3 / 4) - pad); }
+function fmtShortBytes(n) { n = Number(n) || 0; if (n < 1024) return n + 'B'; if (n < 1048576) return (n / 1024).toFixed(1) + 'KB'; return (n / 1048576).toFixed(2) + 'MB'; }
+function f32ToB64(f32) {
+  const buf = new ArrayBuffer(f32.length * 4); const view = new DataView(buf);
+  for (let i = 0; i < f32.length; i += 1) view.setFloat32(i * 4, f32[i], true);
+  const bytes = new Uint8Array(buf); let binary = ''; const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
 function chip(label, cls = 'gray') { return h('span', { class: 'chip ' + cls }, label); }
 function stateChip(map, key, fallback) {
   const entry = map[key] || fallback || [key || '未知', 'gray'];
@@ -90,7 +105,10 @@ async function api(method, path, body) {
   const data = ct.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok) {
     const msg = (data && data.error && data.error.message) || (typeof data === 'string' ? data : '') || ('HTTP ' + res.status);
-    throw new Error(msg);
+    const error = new Error(msg);
+    error.status = res.status;
+    error.data = data;
+    throw error;
   }
   return data;
 }
@@ -104,9 +122,13 @@ function switchTab(tab) {
   $('#view-title').textContent = info[0];
   $('#view-sub').textContent = info[1];
   if (tab === 'tasks') scheduleRefresh('tasks');
+  if (tab === 'duplex') refreshDuplex().catch(() => {});
   if (tab === 'a2a') scheduleRefresh('a2a');
   if (tab === 'personas') scheduleRefresh('personas');
   if (tab === 'knowledge') scheduleRefresh('memory');
+  if (tab === 'debug' && window.ChiefDebug && typeof window.ChiefDebug.activate === 'function') {
+    window.ChiefDebug.activate().catch(() => {});
+  }
 }
 
 /* ----------------------------------------------------------------- status */
@@ -533,7 +555,14 @@ async function refreshPersonas() {
     renderTrialConsole();
   }
   if (state.status) state.status.persona.active_id = p.active_persona_id || state.status.persona.active_id;
+  state.personaCustomDir = p.custom_dir || state.personaCustomDir;
   renderChatPersona();
+  syncDuplexPersonaOptions();
+  const hint = $('#persona-dir-hint');
+  if (hint) {
+    const invalid = p.invalid_custom || [];
+    hint.textContent = '自定义人格目录：' + (p.custom_dir || '—') + (invalid.length ? ' · 有 ' + invalid.length + ' 个无效文件（' + invalid.map(x => x.file).join('、') + '）' : '');
+  }
 }
 
 function renderPersonaView() {
@@ -552,17 +581,21 @@ function renderPersonaView() {
     const card = h('div', { class: 'persona-card' + (p.active ? ' active' : ''), style: '--pc:' + (p.color || 'var(--blue)') },
       h('div', { class: 'persona-top' },
         h('div', null, h('h4', { class: 'persona-name' }, p.name), h('div', { class: 'persona-tag' }, p.mbti + ' · ' + p.archetype)),
-        p.active ? chip('当前启用', 'green') : null),
+        h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end' },
+          chip(p.custom ? '自定义' : '内置', p.custom ? 'purple' : 'gray'),
+          p.active ? chip('当前启用', 'green') : null)),
       h('div', { class: 'persona-quote' }, '“' + p.tagline + '”'),
       h('div', { class: 'persona-block' }, h('b', null, '性格：'), (p.traits || []).join('、')),
       h('div', { class: 'persona-block' }, h('b', null, '擅长：'), (p.strengths || []).join(' · ')),
       h('div', { class: 'persona-block' }, h('b', null, '如实短板：'), (p.shortcomings || []).join('；')),
       h('div', { class: 'persona-block' }, h('b', null, '风格样本：'), h('ul', null, (p.style_samples || []).slice(0, 2).map(s => h('li', null, s)))),
       h('div', { class: 'persona-block' }, h('b', null, '工具白名单：'), h('div', { style: 'display:flex;gap:5px;flex-wrap:wrap;margin-top:4px' }, (p.tool_allowlist || []).map(t => chip(t, 'gray')))),
-      h('div', { class: 'muted' }, '人格实现：提示词（' + (p.persona_engine || 'prompt') + '）· vector_id=' + (p.persona_vector_id || '未启用')),
+      h('div', { class: 'muted' }, '协议 ' + (p.protocol || 'chief.persona/v1') + ' · ' + (p.custom ? '自定义' : '内置') + ' · 版本 ' + (p.version || '1.0.0') + ' · 引擎 ' + (p.persona_engine || 'prompt') + '（Vector 预留）'),
       h('div', { class: 'persona-actions' },
         h('button', { class: 'btn small', type: 'button', disabled: p.active, onclick: () => setActivePersona(p.id) }, p.active ? '已启用' : '设为当前'),
-        h('button', { class: 'btn primary small', type: 'button', onclick: () => startTrial(p.id) }, '发起试聘')));
+        h('button', { class: 'btn primary small', type: 'button', onclick: () => startTrial(p.id) }, '发起试聘'),
+        h('button', { class: 'btn small', type: 'button', onclick: () => loadPersonaForEdit(p.id) }, p.custom ? '编辑 JSON' : '查看 / 另存 JSON'),
+        p.custom ? h('button', { class: 'btn danger small', type: 'button', onclick: () => deleteCustomPersona(p.id) }, '删除') : null));
     grid.appendChild(card);
   });
 }
@@ -893,6 +926,755 @@ async function probeEmbedding() {
   finally { btn.disabled = false; btn.textContent = '检查 Embedding 连接'; }
 }
 
+/* ----------------------------------------------------------- persona editor */
+function setPersonaResult(text, ok) {
+  const pre = $('#persona-validate-result'); if (!pre) return;
+  pre.textContent = text;
+  pre.className = 'persona-result ' + (ok === true ? 'ok' : (ok === false ? 'bad' : ''));
+}
+
+function setPersonaEditing(personaId, hintText) {
+  state.personaEditingId = personaId || null;
+  const hint = $('#persona-edit-hint');
+  if (hint) hint.textContent = hintText || '尚未编辑';
+  const cancel = $('#btn-persona-cancel-edit');
+  if (cancel) cancel.classList.toggle('hidden', !personaId);
+}
+
+async function loadPersonaTemplate() {
+  try {
+    const activeId = state.status?.persona?.active_id || 'linyan';
+    const data = await api('GET', '/api/chief/personas/' + encodeURIComponent(activeId));
+    const tpl = JSON.parse(JSON.stringify(data.spec));
+    tpl.id = activeId + '-custom';
+    tpl.name = data.persona.name + '副本';
+    tpl.metadata = { ...(tpl.metadata || {}), author: 'custom', description: '基于示例模板创建的自定义人格' };
+    $('#persona-json').value = JSON.stringify(tpl, null, 2);
+    setPersonaEditing(null, '已载入示例模板（id 已改为 ' + tpl.id + '，可继续修改后保存）');
+    setPersonaResult('模板已载入。点击“校验协议”检查，再点击“保存自定义人格”。', null);
+  } catch (err) { toast('载入模板失败：' + err.message, 'err'); }
+}
+
+async function loadPersonaSchema() {
+  try {
+    const data = await api('GET', '/api/chief/personas/schema');
+    state.personaSchema = data;
+    setPersonaResult('协议：' + data.protocol + '\n\n' + JSON.stringify(data.schema, null, 2), null);
+  } catch (err) { toast('读取 Schema 失败：' + err.message, 'err'); }
+}
+
+async function loadPersonaForEdit(personaId) {
+  try {
+    const data = await api('GET', '/api/chief/personas/' + encodeURIComponent(personaId));
+    $('#persona-json').value = JSON.stringify(data.spec, null, 2);
+    const custom = !!data.persona.custom;
+    setPersonaEditing(custom ? personaId : null, custom ? '正在编辑自定义人格：' + personaId : '内置人格为只读示例：修改 id / name 后可另存为自定义人格');
+    setPersonaResult(custom ? '已载入自定义人格 ' + personaId + '，可修改后保存。' : '已载入内置人格 ' + personaId + '（只读）；修改 id（例如 ' + personaId + '-v2）后可保存为新自定义人格。', null);
+    $('#persona-json').scrollIntoView({ block: 'center', behavior: 'smooth' });
+  } catch (err) { toast('读取人格定义失败：' + err.message, 'err'); }
+}
+
+async function validatePersonaEditor() {
+  let spec;
+  try { spec = JSON.parse($('#persona-json').value); }
+  catch (err) { setPersonaResult('JSON 解析失败：' + err.message, false); return { valid: false, errors: [err.message] }; }
+  try {
+    const res = await api('POST', '/api/chief/personas/validate', { spec });
+    if (res.valid) setPersonaResult('✓ 协议校验通过：' + res.normalized.id + ' / ' + res.normalized.name + '\n可保存为自定义人格。', true);
+    else setPersonaResult('✗ 校验失败（' + res.errors.length + ' 项）：\n- ' + res.errors.join('\n- '), false);
+    return res;
+  } catch (err) {
+    setPersonaResult('校验请求失败：' + err.message, false);
+    return { valid: false, errors: [err.message] };
+  }
+}
+
+async function savePersonaEditor() {
+  let spec;
+  try { spec = JSON.parse($('#persona-json').value); }
+  catch (err) { setPersonaResult('JSON 解析失败：' + err.message, false); toast('JSON 解析失败', 'err'); return; }
+  const btn = $('#btn-persona-save'); btn.disabled = true;
+  try {
+    let saved;
+    if (state.personaEditingId) saved = await api('PUT', '/api/chief/personas/' + encodeURIComponent(state.personaEditingId), { spec });
+    else saved = await api('POST', '/api/chief/personas', { spec });
+    state.personaEditingId = saved.persona.id;
+    setPersonaEditing(saved.persona.id, '已保存自定义人格：' + saved.persona.id);
+    setPersonaResult('✓ 已保存：' + saved.persona.name + '（' + saved.persona.id + '）\n文件：' + (state.personaCustomDir || 'data/personas') + '/' + saved.persona.id + '.persona.json', true);
+    toast('已保存自定义人格：' + saved.persona.name, 'ok');
+    await refreshStatus();
+    await refreshPersonas();
+    renderDuplex();
+  } catch (err) {
+    const errors = (err.data && err.data.error && err.data.error.errors) || [err.message];
+    setPersonaResult('✗ 保存失败：\n- ' + errors.join('\n- '), false);
+    toast('保存人格失败：' + err.message, 'err');
+  } finally { btn.disabled = false; }
+}
+
+async function deleteCustomPersona(personaId) {
+  try {
+    const data = await api('DELETE', '/api/chief/personas/' + encodeURIComponent(personaId), {});
+    toast('已删除自定义人格 ' + personaId + '（当前人格：' + data.active_persona_id + '）', '');
+    if (state.personaEditingId === personaId) { setPersonaEditing(null, '尚未编辑'); $('#persona-json').value = ''; }
+    await refreshStatus();
+    await refreshPersonas();
+    await loadMainMessages().catch(() => {});
+    renderDuplex();
+  } catch (err) { toast('删除失败：' + err.message, 'err'); }
+}
+
+function importPersonaFile(file) {
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    $('#persona-json').value = String(reader.result || '');
+    setPersonaEditing(null, '已从文件载入：' + file.name + '（保存前请确认 id 不冲突）');
+    validatePersonaEditor();
+  };
+  reader.onerror = () => toast('读取文件失败', 'err');
+  reader.readAsText(file, 'utf-8');
+}
+
+/* ---------------------------------------------------------------- duplex */
+function syncDuplexPersonaOptions() {
+  const sel = $('#duplex-persona'); if (!sel) return;
+  const prev = sel.value;
+  clear(sel);
+  state.personas.forEach(p => sel.appendChild(h('option', { value: p.id }, p.name + ' · ' + p.archetype + (p.custom ? ' · 自定义' : ''))));
+  const active = state.status?.persona?.active_id;
+  if (prev && state.personas.some(p => p.id === prev)) sel.value = prev;
+  else if (active && state.personas.some(p => p.id === active)) sel.value = active;
+}
+
+function syncDuplexModeFields() {
+  const modeEl = $('#duplex-mode'); if (!modeEl) return;
+  const mode = modeEl.value;
+  const video = $('#duplex-input-video');
+  const dur = $('#duplex-duration');
+  if (mode === 'audio') {
+    if (video) { video.checked = false; video.disabled = true; }
+    if (dur) { dur.max = '600'; if (Number(dur.value) > 600) dur.value = 600; }
+  } else {
+    if (video) { video.disabled = false; video.checked = true; }
+    if (dur) { dur.max = '300'; if (Number(dur.value) > 300) dur.value = 300; }
+  }
+  const caps = state.duplexCapabilities || state.status?.realtime || {};
+  const hint = $('#duplex-cap-hint');
+  if (hint) hint.textContent = 'transport=' + (caps.transport || '—') + ' · audio≤' + (caps.configured_max_seconds?.audio || 600) + 's / video≤' + (caps.configured_max_seconds?.video || 300) + 's'
+    + (caps.transport === 'mock_duplex' ? ' · Mock 模拟双工' : '');
+}
+
+function resetDuplexFeedCounters() {
+  state.duplexFeed.audioSent = 0;
+  state.duplexFeed.videoSent = 0;
+  renderDuplexFeedStats();
+}
+
+function renderDuplexFeedStats() {
+  const el = $('#duplex-feed-stats'); if (!el) return;
+  el.textContent = '本次连接已发送：音频 ' + state.duplexFeed.audioSent + ' 次 / 视频 ' + state.duplexFeed.videoSent + ' 帧'
+    + (state.duplexFeed.audio ? ' · 音频模拟流运行中' : '') + (state.duplexFeed.video ? ' · 视频模拟流运行中' : '');
+  const aBtn = $('#duplex-feed-audio-btn'), vBtn = $('#duplex-feed-video-btn');
+  if (aBtn) aBtn.textContent = state.duplexFeed.audio ? '停止模拟音频流' : '开始模拟音频流';
+  if (vBtn) vBtn.textContent = state.duplexFeed.video ? '停止模拟视频流' : '开始模拟视频流';
+}
+
+function stopDuplexFeeds() {
+  state.duplexFeed.audio = false; state.duplexFeed.video = false;
+  clearInterval(state.duplexFeed.audioTimer); clearInterval(state.duplexFeed.videoTimer);
+  state.duplexFeed.audioTimer = null; state.duplexFeed.videoTimer = null;
+  renderDuplexFeedStats();
+}
+
+function renderDuplex() {
+  if (!state.duplexCapabilities && state.status?.realtime) state.duplexCapabilities = state.status.realtime;
+  syncDuplexPersonaOptions();
+  syncDuplexModeFields();
+  const list = $('#duplex-session-list'); if (list) {
+    clear(list);
+    if (!state.duplexSessions.length) list.appendChild(h('div', { class: 'empty' }, '还没有实时双工会话。'));
+    state.duplexSessions.slice(0, 12).forEach(s => {
+      list.appendChild(h('div', { class: 'duplex-session-item' + (state.duplexCurrent && state.duplexCurrent.id === s.id ? ' active' : ''), onclick: () => selectDuplexSession(s.id) },
+        h('div', null, h('b', null, s.id), ' · ' + s.mode + ' · ' + (s.transport || '') + (s.mock ? '（mock）' : '')),
+        chip(s.status, s.status === 'active' ? 'green' : (s.status === 'error' ? 'red' : 'gray'))));
+    });
+  }
+  renderDuplexCurrent();
+}
+
+function renderDuplexCurrent() {
+  const snap = state.duplexCurrent;
+  const sub = $('#duplex-session-sub'), meta = $('#duplex-meta'), controls = $('#duplex-live-controls');
+  const closeBtn = $('#duplex-close-btn'), transcriptEl = $('#duplex-transcript'), eventsEl = $('#duplex-events');
+  if (!sub || !meta) return;
+  if (!snap) {
+    sub.textContent = '尚未创建会话';
+    clear(meta); if (controls) controls.classList.add('hidden');
+    if (closeBtn) closeBtn.classList.add('hidden');
+    if (transcriptEl) transcriptEl.textContent = '会话创建后，模型的文字增量会实时显示在这里。';
+    if (eventsEl) clear(eventsEl);
+    renderDuplexCaptureState();
+    return;
+  }
+  const active = snap.status === 'active';
+  const reconnecting = snap.status === 'reconnecting';
+  const usable = active || reconnecting;
+  sub.textContent = snap.id + ' · ' + snap.mode + ' · ' + snap.status + (reconnecting ? ' · 上游重连中…' : '')
+    + (snap.mock ? ' · Mock 模拟双工（非真实模型输出）' : ' · MiniCPM-o-4.5-Realtime');
+  if (closeBtn) closeBtn.classList.toggle('hidden', !usable);
+  if (controls) controls.classList.toggle('hidden', !usable);
+  const liveAudio = $('#duplex-live-audio'), liveVideo = $('#duplex-live-video'), liveForce = $('#duplex-live-force'), liveSlice = $('#duplex-live-slice');
+  if (liveAudio) { liveAudio.checked = !!(snap.inputs && snap.inputs.audio); liveAudio.disabled = snap.mode === 'video'; liveAudio.title = snap.mode === 'video' ? 'video 通道必须持续发送音频（官方全双工协议要求）' : ''; }
+  if (liveVideo) { liveVideo.checked = !!(snap.inputs && snap.inputs.video); liveVideo.disabled = snap.mode === 'audio'; }
+  if (liveForce) liveForce.checked = !!(snap.inputs && snap.inputs.force_listen);
+  if (liveSlice && document.activeElement !== liveSlice) liveSlice.value = (snap.config && snap.config.max_slice_nums) || 1;
+  const feedVideoBtn = $('#duplex-feed-video-btn'), feedAudioBtn = $('#duplex-feed-audio-btn'), oneBtn = $('#duplex-send-one-btn');
+  if (feedAudioBtn) feedAudioBtn.disabled = !active || !(snap.inputs && snap.inputs.audio);
+  if (feedVideoBtn) feedVideoBtn.disabled = !active || snap.mode !== 'video' || !(snap.inputs && snap.inputs.video);
+  if (oneBtn) oneBtn.disabled = !active;
+  renderDuplexCaptureState();
+
+  clear(meta);
+  const st = snap.stats || {};
+  meta.appendChild(chip('状态 ' + snap.status, active ? 'green' : (reconnecting ? 'amber' : (snap.status === 'error' ? 'red' : 'gray'))));
+  if (reconnecting) meta.appendChild(chip('自动重连 ' + (snap.reconnect_attempts || 0), 'amber'));
+  if (snap.rotation_count) meta.appendChild(chip('已自动续接 ' + snap.rotation_count + ' 次', 'gray'));
+  meta.appendChild(chip('模式 ' + snap.mode, 'blue'));
+  meta.appendChild(chip('人格 ' + (snap.config && snap.config.persona_name || snap.persona_id || '—'), 'purple'));
+  meta.appendChild(chip('transport ' + (snap.transport || '—'), 'gray'));
+  if (snap.remote_session_id) meta.appendChild(chip('remote ' + snap.remote_session_id, 'gray'));
+  meta.appendChild(chip('音频入 ' + (st.audio_chunks_in || 0) + ' 块 / ' + (st.audio_bytes_in || 0) + 'B', 'blue'));
+  meta.appendChild(chip('视频入 ' + (st.video_frames_in || 0) + ' 帧', 'blue'));
+  meta.appendChild(chip('appends ' + (st.appends_sent || 0), 'gray'));
+  meta.appendChild(chip('丢弃 音频' + (st.audio_chunks_dropped || 0) + ' / 视频' + (st.video_frames_dropped || 0), (st.audio_chunks_dropped || st.video_frames_dropped) ? 'amber' : 'gray'));
+  meta.appendChild(chip('text ' + (st.output_text_chars || 0) + ' 字', 'green'));
+  meta.appendChild(chip('audio 出 ' + (st.output_audio_chunks || 0) + ' 块 / ' + (st.output_audio_bytes || 0) + 'B', 'green'));
+  if (snap.error) meta.appendChild(chip('错误：' + snap.error, 'red'));
+  else if (snap.close_detail && !usable) meta.appendChild(chip('关闭详情：' + String(snap.close_detail).slice(0, 120), 'gray'));
+  if (snap.close_reason) meta.appendChild(chip('关闭原因 ' + snap.close_reason, 'gray'));
+
+  if (transcriptEl) {
+    const text = state.duplexTranscript || '';
+    transcriptEl.textContent = text || '（暂无文本输出：发送流式输入后，模型会以 output.text / output.audio / output.listen 返回）';
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  }
+  if (eventsEl) {
+    clear(eventsEl);
+    const events = state.duplexEvents.slice(-80);
+    if (!events.length) eventsEl.appendChild(h('div', { class: 'muted' }, '暂无事件'));
+    events.forEach(ev => {
+      const d = ev.data || {};
+      let brief = '';
+      if (ev.type === 'output.text') brief = JSON.stringify(d.text || '').slice(0, 90);
+      else if (ev.type === 'output.audio') brief = 'bytes=' + d.bytes + ' sr=' + d.sample_rate;
+      else if (ev.type === 'input.sent') brief = 'audio=' + d.audio_bytes + 'B video=' + d.video_frames + '帧 force=' + d.force_listen;
+      else if (ev.type === 'session.created') brief = 'remote=' + (d.remote_session_id || '') + ' mock=' + d.mock;
+      else if (ev.type === 'closed' || ev.type === 'error') brief = d.reason || d.error || '';
+      else brief = JSON.stringify(d).slice(0, 90);
+      eventsEl.appendChild(h('div', { class: 'ev-line' }, h('span', { class: 'ev-type' }, '#' + ev.seq + ' ' + ev.type), '  ' + brief));
+    });
+    eventsEl.scrollTop = eventsEl.scrollHeight;
+  }
+  renderDuplexFeedStats();
+}
+
+async function refreshDuplexSessions() {
+  const data = await api('GET', '/api/chief/realtime/sessions');
+  state.duplexCapabilities = data.capabilities || state.duplexCapabilities;
+  state.duplexSessions = data.sessions || [];
+  renderDuplex();
+}
+
+async function refreshDuplex() {
+  await refreshDuplexSessions();
+  if (state.duplexCurrent) {
+    try {
+      const data = await api('GET', '/api/chief/realtime/sessions/' + encodeURIComponent(state.duplexCurrent.id));
+      state.duplexCurrent = data.session;
+      if (!state.duplexTranscript && data.session.transcript) state.duplexTranscript = data.session.transcript;
+      renderDuplexCurrent();
+    } catch (_) { /* ignore */ }
+  }
+}
+
+function subscribeDuplex(sessionId, after = 0) {
+  if (state.duplexSource) { try { state.duplexSource.close(); } catch (_) { /* ignore */ } state.duplexSource = null; }
+  try {
+    const es = new EventSource('/api/chief/realtime/sessions/' + encodeURIComponent(sessionId) + '/stream?after=' + after);
+    state.duplexSource = es;
+    es.onmessage = (ev) => {
+      try {
+        const event = JSON.parse(ev.data);
+        if (state.duplexCurrent && state.duplexCurrent.id === sessionId) handleDuplexEvent(event);
+      } catch (_) { /* ignore malformed */ }
+    };
+    es.onerror = () => { /* EventSource auto-reconnects; server closes stream after closed event */ };
+  } catch (_) { /* SSE unavailable; user can refresh session */ }
+}
+
+async function closeOtherLiveDuplexSessions(keepId) {
+  try {
+    const data = await api('GET', '/api/chief/realtime/sessions');
+    const live = (data.sessions || []).filter(s => (s.status === 'active' || s.status === 'reconnecting') && s.id !== keepId);
+    for (const s of live) {
+      try { await api('POST', '/api/chief/realtime/sessions/' + encodeURIComponent(s.id) + '/close', { reason: 'switch_session' }); }
+      catch (_) { /* ignore */ }
+    }
+  } catch (_) { /* ignore */ }
+}
+
+async function selectDuplexSession(sessionId) {
+  try {
+    const [sData, eData] = await Promise.all([
+      api('GET', '/api/chief/realtime/sessions/' + encodeURIComponent(sessionId)),
+      api('GET', '/api/chief/realtime/sessions/' + encodeURIComponent(sessionId) + '/events?after=0&limit=500'),
+    ]);
+    stopDuplexFeeds();
+    stopAllDuplexCaptures();
+    await closeOtherLiveDuplexSessions(sessionId);
+    state.duplexCurrent = sData.session;
+    state.duplexEvents = eData.events || [];
+    state.duplexTranscript = sData.session.transcript || '';
+    renderDuplex();
+    if (sData.session.status === 'active') subscribeDuplex(sessionId, eData.latest_seq || 0);
+    else if (state.duplexSource) { try { state.duplexSource.close(); } catch (_) { /* ignore */ } state.duplexSource = null; }
+  } catch (err) { toast('读取双工会话失败：' + err.message, 'err'); }
+}
+
+async function createDuplexSession(ev, overrides = null) {
+  if (ev) ev.preventDefault();
+  const btn = $('#duplex-create-btn'); if (btn && btn.disabled) return null;
+  const modeEl = $('#duplex-mode');
+  const mode = (overrides && overrides.mode) || modeEl.value;
+  if (overrides && overrides.mode && modeEl.value !== mode) { modeEl.value = mode; syncDuplexModeFields(); }
+  const personaId = $('#duplex-persona').value || undefined;
+  const duration = Number($('#duplex-duration').value || 600);
+  const autoContinue = $('#duplex-auto-continue') ? $('#duplex-auto-continue').checked : true;
+  const audioOn = overrides && overrides.inputs ? !!overrides.inputs.audio : $('#duplex-input-audio').checked;
+  const videoOn = mode === 'video'
+    ? (overrides && overrides.inputs ? !!overrides.inputs.video : $('#duplex-input-video').checked)
+    : false;
+  if (videoOn && !audioOn) { toast('video 通道必须同时开启音频输入（MiniCPM-o 全双工视频协议要求每次 input.append 都带音频）', 'err'); return null; }
+  const outAudio = $('#duplex-out-audio').checked;
+  const body = {
+    mode, persona_id: personaId,
+    inputs: { audio: audioOn, video: videoOn },
+    outputs: { audio: outAudio },
+    config: { generate_audio: outAudio, tts_enabled: outAudio, max_slice_nums: Number($('#duplex-slice').value || 1) },
+    duration_seconds: duration,
+    auto_continue: autoContinue,
+  };
+  const extra = $('#duplex-extra-prompt').value.trim();
+  if (extra) body.system_prompt = extra;
+  if (btn) { btn.disabled = true; btn.textContent = '创建中…'; }
+  try {
+    // Single-console convention: release any half-open upstream duplex session before creating a new one.
+    await closeOtherLiveDuplexSessions();
+    const data = await api('POST', '/api/chief/realtime/sessions', body);
+    stopDuplexFeeds();
+    stopAllDuplexCaptures();
+    state.duplexCurrent = data.session;
+    state.duplexCapabilities = data.capabilities || state.duplexCapabilities;
+    state.duplexEvents = [];
+    state.duplexTranscript = '';
+    resetDuplexFeedCounters();
+    renderDuplex();
+    subscribeDuplex(data.session.id, 0);
+    toast('已创建 ' + data.session.mode + ' 双工会话：' + data.session.id + (data.session.mock ? '（Mock 模拟）' : ''), 'ok');
+    refreshDuplexSessions().catch(() => {});
+    return data;
+  } catch (err) { toast('创建双工会话失败：' + err.message, 'err'); return null; }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '手动创建双工会话'; } }
+}
+
+async function ensureDuplexSessionForSensor(kind) {
+  const cur = state.duplexCurrent;
+  const live = !!cur && (cur.status === 'active' || cur.status === 'reconnecting');
+  if (live) {
+    if (kind !== 'audio' && cur.mode !== 'video') {
+      throw new Error('当前是 audio 通道（由先打开的麦克风决定）。通道不能中途切换：请关闭当前会话，再先打开摄像头/屏幕建立 video 通道');
+    }
+    return cur;
+  }
+  const mode = kind === 'audio' ? 'audio' : 'video';
+  const data = await createDuplexSession(null, {
+    mode,
+    inputs: mode === 'video' ? { audio: true, video: true } : { audio: true, video: false },
+  });
+  if (!data || !data.session) throw new Error('自动创建双工会话失败');
+  return data.session;
+}
+
+function handleDuplexEvent(event) {
+  const cur = state.duplexCurrent; if (!cur) return;
+  state.duplexEvents.push(event);
+  if (state.duplexEvents.length > 300) state.duplexEvents = state.duplexEvents.slice(-300);
+  if (event.type === 'session.created') {
+    if (cur.status !== 'reconnecting') cur.status = 'active';
+    cur.remote_session_id = event.data.remote_session_id || cur.remote_session_id;
+  } else if (event.type === 'reconnecting') {
+    cur.status = 'reconnecting';
+    cur.error = '';
+    cur.close_detail = event.data.reason || '';
+    if (event.data.rotating) toast('到达单段时长，正在自动续接上游会话…', '');
+    else toast('上游连接中断，正在自动重建（第 ' + (event.data.attempt || 1) + '/' + (event.data.max_attempts || 1) + ' 次）…', '');
+  } else if (event.type === 'session.recreated') {
+    cur.status = 'active';
+    cur.remote_session_id = event.data.remote_session_id || cur.remote_session_id;
+    cur.error = ''; cur.close_detail = '';
+    if (event.data.rotated) cur.rotation_count = (cur.rotation_count || 0) + 1;
+    toast(event.data.rotated ? '已自动续接新的上游会话，对话继续' : '上游双工连接已自动重建，会话继续', 'ok');
+  } else if (event.type === 'output.text') {
+    state.duplexTranscript += (event.data.text || '');
+  } else if (event.type === 'output.audio') {
+    if ($('#duplex-play-audio')?.checked) playDuplexAudio(event.data.audio);
+  } else if (event.type === 'inputs.updated') {
+    cur.inputs = { ...(cur.inputs || {}), ...(event.data.inputs || {}) };
+  } else if (event.type === 'error') {
+    cur.status = 'error'; cur.error = event.data.error || '';
+    stopAllDuplexCaptures();
+    toast('双工错误：' + (event.data.error || '未知错误'), 'err');
+  } else if (event.type === 'closed') {
+    cur.status = event.data.status || 'closed';
+    cur.close_reason = event.data.reason || '';
+    cur.error = event.data.error || '';
+    stopDuplexFeeds();
+    stopAllDuplexCaptures();
+    if (state.duplexSource) { try { state.duplexSource.close(); } catch (_) { /* ignore */ } state.duplexSource = null; }
+    refreshDuplexSessions().catch(() => {});
+  }
+  if (event.type === 'input.sent' || event.type === 'output.listen' || event.type === 'output.text' || event.type === 'output.audio') {
+    refreshDuplexSnapshotSoon();
+  }
+  renderDuplexCurrent();
+}
+
+let _duplexSnapTimer = null;
+function refreshDuplexSnapshotSoon() {
+  clearTimeout(_duplexSnapTimer);
+  _duplexSnapTimer = setTimeout(async () => {
+    if (!state.duplexCurrent) return;
+    try {
+      const data = await api('GET', '/api/chief/realtime/sessions/' + encodeURIComponent(state.duplexCurrent.id));
+      if (state.duplexCurrent && state.duplexCurrent.id === data.session.id) {
+        state.duplexCurrent = { ...data.session, transcript: state.duplexTranscript || data.session.transcript };
+        const liveStatus = data.session.status === 'active' || data.session.status === 'reconnecting';
+        if (!liveStatus && state.duplexCapture && (state.duplexCapture.mic || state.duplexCapture.camera || state.duplexCapture.screen)) {
+          stopDuplexFeeds(); stopAllDuplexCaptures();
+        }
+        renderDuplexCurrent();
+      }
+    } catch (_) { /* ignore */ }
+  }, 180);
+}
+
+async function updateDuplexInputs(patch) {
+  if (!state.duplexCurrent) return;
+  try {
+    const data = await api('PATCH', '/api/chief/realtime/sessions/' + encodeURIComponent(state.duplexCurrent.id) + '/inputs', patch);
+    state.duplexCurrent = { ...state.duplexCurrent, ...data.session, transcript: state.duplexTranscript };
+    renderDuplexCurrent();
+  } catch (err) {
+    toast('更新输入开关失败：' + err.message, 'err');
+    renderDuplexCurrent();
+  }
+}
+
+async function postDuplexAppend(body) {
+  const cur = state.duplexCurrent;
+  if (!cur) throw new Error('没有活动会话');
+  const data = await api('POST', '/api/chief/realtime/sessions/' + encodeURIComponent(cur.id) + '/input/append', body);
+  if (data.session) state.duplexCurrent = { ...state.duplexCurrent, ...data.session, transcript: state.duplexTranscript };
+  return data;
+}
+
+function pcmBase64(sampleCount = 1600) {
+  const samples = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i += 1) samples[i] = 0.02 * Math.sin(2 * Math.PI * 440 * i / 16000);
+  const bytes = new Uint8Array(samples.buffer);
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+function syntheticJpegBase64() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 160; canvas.height = 120;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createLinearGradient(0, 0, 160, 120);
+  const hue = (Date.now() / 20) % 360;
+  g.addColorStop(0, 'hsl(' + hue + ',60%,55%)');
+  g.addColorStop(1, 'hsl(' + ((hue + 80) % 360) + ',60%,35%)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 160, 120);
+  ctx.fillStyle = 'rgba(255,255,255,.9)';
+  ctx.font = '12px sans-serif';
+  ctx.fillText('幕僚模拟视频帧', 12, 30);
+  ctx.fillText(new Date().toLocaleTimeString('zh-CN', { hour12: false }), 12, 52);
+  const url = canvas.toDataURL('image/jpeg', 0.6);
+  return url.slice(url.indexOf(',') + 1);
+}
+
+/* ---------------------------------------------- real device capture (main duplex tab) */
+function renderDuplexCaptureState() {
+  const cap = state.duplexCapture; if (!cap) return;
+  const snap = state.duplexCurrent;
+  const micBtn = $('#duplex-mic-btn'), camBtn = $('#duplex-cam-btn'), scrBtn = $('#duplex-screen-btn');
+  if (micBtn) { micBtn.textContent = cap.mic ? '停止麦克风' : '打开麦克风（audio 通道）'; micBtn.disabled = false; micBtn.className = 'btn small' + (cap.mic ? ' primary' : ''); }
+  if (camBtn) { camBtn.textContent = cap.camera ? '停止摄像头' : '打开摄像头（video 通道）'; camBtn.disabled = false; camBtn.className = 'btn small' + (cap.camera ? ' primary' : ''); }
+  if (scrBtn) { scrBtn.textContent = cap.screen ? '停止屏幕共享' : '共享屏幕（video 通道）'; scrBtn.disabled = false; scrBtn.className = 'btn small' + (cap.screen ? ' primary' : ''); }
+  const preview = $('#duplex-capture-preview');
+  if (preview) preview.classList.toggle('hidden', !(cap.mic || cap.camera || cap.screen));
+  const el = $('#duplex-capture-state'); if (!el) return;
+  const parts = [];
+  if (cap.mic) parts.push('麦克风 ' + (cap.mic.inRate || '?') + 'Hz→16k · ' + cap.mic.chunks + ' 块/' + fmtShortBytes(cap.mic.bytes) + ' · rms=' + (cap.mic.rms || 0).toFixed(3));
+  if (cap.camera) parts.push('摄像头 ' + cap.camera.frames + ' 帧/' + fmtShortBytes(cap.camera.bytes) + (cap.camera.skipped ? '（跳过 ' + cap.camera.skipped + '）' : ''));
+  if (cap.screen) parts.push('屏幕共享 ' + cap.screen.frames + ' 帧/' + fmtShortBytes(cap.screen.bytes) + (cap.screen.skipped ? '（跳过 ' + cap.screen.skipped + '）' : ''));
+  const channelHint = snap
+    ? ('通道：' + snap.mode + (snap.mode === 'audio' ? '（由先打开的麦克风决定）' : '（由先打开的摄像头/屏幕决定，始终含音频）'))
+    : '尚未建立会话：点击上方按钮，先打开的传感器会决定通道（需要 localhost/HTTPS 与浏览器授权）';
+  el.textContent = (parts.length ? parts.join('  |  ') : channelHint) + (parts.length ? '  |  ' + channelHint : '')
+    + (cap.lastError ? '  |  错误：' + cap.lastError : '');
+}
+
+async function ensureDuplexInputEnabled(kind) {
+  const cur = state.duplexCurrent;
+  if (!cur || (cur.status !== 'active' && cur.status !== 'reconnecting')) throw new Error('没有进行中的双工会话');
+  if (!(cur.inputs && cur.inputs[kind])) {
+    await updateDuplexInputs({ [kind]: true });
+  }
+}
+
+function stopDuplexMic() {
+  const mic = state.duplexCapture.mic; if (!mic) return;
+  state.duplexCapture.mic = null;
+  try { if (mic.proc) mic.proc.disconnect(); } catch (_) { /* ignore */ }
+  try { if (mic.source) mic.source.disconnect(); } catch (_) { /* ignore */ }
+  try { mic.stream.getTracks().forEach(t => t.stop()); } catch (_) { /* ignore */ }
+  try { mic.ctx.close().catch(() => {}); } catch (_) { /* ignore */ }
+  renderDuplexCaptureState();
+}
+
+function flushDuplexMicQueue(mic) {
+  if (!mic || mic.inFlight || state.duplexCapture.mic !== mic || !mic.queue.length) return;
+  const b64 = mic.queue.shift();
+  mic.inFlight = true;
+  postDuplexAppend({ audio: b64, sample_rate: 16000, channels: 1, dtype: 'float32' })
+    .then((res) => { if (res.audio_accepted) { mic.chunks += 1; mic.bytes += b64Bytes(b64); } renderDuplexCaptureState(); })
+    .catch((err) => {
+      state.duplexCapture.lastError = err.message;
+      stopDuplexMic(); toast('麦克风流发送失败：' + err.message, 'err');
+    })
+    .finally(() => { mic.inFlight = false; if (state.duplexCapture.mic === mic) flushDuplexMicQueue(mic); });
+}
+
+async function toggleDuplexMic() {
+  if (state.duplexCapture.mic) { stopDuplexMic(); return; }
+  try {
+    await ensureDuplexSessionForSensor('audio');
+    await ensureDuplexInputEnabled('audio');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('当前浏览器不支持 getUserMedia（需要 localhost/HTTPS 与授权）');
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx(); await ctx.resume().catch(() => {});
+    const source = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(2048, 1, 1);
+    const mic = { stream, ctx, source, proc, inRate: ctx.sampleRate, chunkSamples: 1600, carry: new Float32Array(0), pos: 0, pendingOut: [], queue: [], inFlight: false, chunks: 0, bytes: 0, rms: 0, peak: 0 };
+    proc.onaudioprocess = (ev) => {
+      if (state.duplexCapture.mic !== mic) return;
+      const block = ev.inputBuffer.getChannelData(0);
+      let sum = 0, peak = 0;
+      for (let i = 0; i < block.length; i += 1) { const v = block[i]; sum += v * v; const a = Math.abs(v); if (a > peak) peak = a; }
+      mic.rms = Math.sqrt(sum / Math.max(1, block.length)); mic.peak = peak;
+      const merged = new Float32Array(mic.carry.length + block.length);
+      merged.set(mic.carry); merged.set(block, mic.carry.length);
+      const ratio = mic.inRate / 16000; let pos = mic.pos;
+      while (pos + 1 < merged.length) {
+        const i = Math.floor(pos); const frac = pos - i;
+        mic.pendingOut.push(merged[i] * (1 - frac) + merged[i + 1] * frac);
+        pos += ratio;
+        if (mic.pendingOut.length >= mic.chunkSamples) {
+          mic.queue.push(f32ToB64(new Float32Array(mic.pendingOut.splice(0, mic.chunkSamples))));
+          if (mic.queue.length > 12) mic.queue.shift();
+        }
+      }
+      const consumed = Math.min(Math.floor(pos), merged.length);
+      mic.carry = merged.slice(consumed); mic.pos = pos - consumed;
+      flushDuplexMicQueue(mic);
+    };
+    source.connect(proc); proc.connect(ctx.destination);
+    state.duplexCapture.mic = mic; state.duplexCapture.lastError = '';
+    renderDuplexCaptureState();
+    toast('麦克风采集已开启：' + Math.round(ctx.sampleRate) + 'Hz → 16kHz 单声道 PCM', 'ok');
+  } catch (err) {
+    state.duplexCapture.lastError = err.message; renderDuplexCaptureState();
+    toast('打开麦克风失败：' + err.message, 'err');
+  }
+}
+
+function stopDuplexVideoCapture(kind) {
+  const cap = state.duplexCapture[kind]; if (!cap) return;
+  clearInterval(cap.timer); state.duplexCapture[kind] = null;
+  try { cap.stream.getTracks().forEach(t => t.stop()); } catch (_) { /* ignore */ }
+  const video = $('#duplex-capture-video');
+  if (video && video.srcObject === cap.stream) video.srcObject = null;
+  renderDuplexCaptureState();
+}
+
+function pumpDuplexFrame(cap) {
+  if (state.duplexCapture[cap.kind] !== cap) return;
+  const cur = state.duplexCurrent; if (!cur || cur.status !== 'active' || cur.mode !== 'video') return;
+  if (!(cur.inputs && cur.inputs.video && cur.inputs.audio)) { cap.skipped += 1; return; }
+  if (cap.inFlight) { cap.skipped += 1; return; }
+  const video = $('#duplex-capture-video');
+  if (!video || !video.videoWidth || !video.videoHeight) return;
+  const width = Math.round(Math.min(1280, Math.max(64, Number($('#duplex-capture-width')?.value || 320))));
+  const height = Math.max(2, Math.round(width * video.videoHeight / video.videoWidth / 2) * 2);
+  cap.canvas.width = width; cap.canvas.height = height;
+  cap.canvas.getContext('2d').drawImage(video, 0, 0, width, height);
+  const dataUrl = cap.canvas.toDataURL('image/jpeg', 0.6);
+  const b64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+  const img = $('#duplex-capture-frame'); if (img) img.src = dataUrl;
+  cap.inFlight = true;
+  postDuplexAppend({ video_frames: [b64] })
+    .then((res) => { if (res.video_accepted) { cap.frames += 1; cap.bytes += b64Bytes(b64); } renderDuplexCaptureState(); })
+    .catch((err) => { state.duplexCapture.lastError = err.message; renderDuplexCaptureState(); })
+    .finally(() => { cap.inFlight = false; });
+}
+
+async function toggleDuplexVideoCapture(kind) {
+  if (state.duplexCapture[kind]) { stopDuplexVideoCapture(kind); return; }
+  try {
+    const cur = await ensureDuplexSessionForSensor(kind);
+    if (cur.mode !== 'video') throw new Error('摄像头/屏幕采集仅适用于 video 通道');
+    await ensureDuplexInputEnabled('audio');
+    await ensureDuplexInputEnabled('video');
+    if (!navigator.mediaDevices) throw new Error('当前浏览器不支持 mediaDevices（需要 localhost/HTTPS）');
+    const other = kind === 'camera' ? 'screen' : 'camera';
+    if (state.duplexCapture[other]) stopDuplexVideoCapture(other);
+    let stream;
+    if (kind === 'camera') {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 360 } }, audio: false });
+    } else {
+      if (!navigator.mediaDevices.getDisplayMedia) throw new Error('当前浏览器不支持 getDisplayMedia');
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    }
+    const video = $('#duplex-capture-video');
+    video.srcObject = stream;
+    await video.play().catch(() => {});
+    const interval = Math.round(Math.min(5000, Math.max(200, Number($('#duplex-capture-interval')?.value || 1000))));
+    const cap = { kind, stream, canvas: document.createElement('canvas'), inFlight: false, frames: 0, bytes: 0, skipped: 0, timer: null };
+    cap.timer = setInterval(() => pumpDuplexFrame(cap), interval);
+    state.duplexCapture[kind] = cap; state.duplexCapture.lastError = '';
+    renderDuplexCaptureState();
+    toast((kind === 'camera' ? '摄像头' : '屏幕共享') + '采集已开启：每 ' + interval + 'ms（约 1 fps，后端每 1s 音频窗口只带最新 1 帧）', 'ok');
+    // video 通道要求每次 append 都带音频：先开摄像头时自动把麦克风也打开（失败则由后端用静音窗口携带画面）
+    if (!state.duplexCapture.mic) await toggleDuplexMic();
+  } catch (err) {
+    state.duplexCapture.lastError = err.message; renderDuplexCaptureState();
+    toast((kind === 'camera' ? '打开摄像头' : '共享屏幕') + '失败：' + err.message, 'err');
+  }
+}
+
+function stopAllDuplexCaptures() {
+  stopDuplexMic();
+  stopDuplexVideoCapture('camera');
+  stopDuplexVideoCapture('screen');
+  state.duplexCapture.lastError = '';
+  const video = $('#duplex-capture-video'); if (video) video.srcObject = null;
+  const img = $('#duplex-capture-frame'); if (img) img.removeAttribute('src');
+  renderDuplexCaptureState();
+}
+
+function toggleDuplexFeed(kind) {
+  const cur = state.duplexCurrent;
+  if (!cur || cur.status !== 'active') { toast('请先创建或选择一个进行中的双工会话', ''); return; }
+  const inputs = cur.inputs || {};
+  if (kind === 'audio' && !inputs.audio) { toast('音频输入开关当前为关闭状态，请先打开', ''); return; }
+  if (kind === 'video' && (cur.mode !== 'video' || !inputs.video)) { toast('视频输入仅在 video 模式且视频输入开关打开时可用', ''); return; }
+  const on = !state.duplexFeed[kind];
+  state.duplexFeed[kind] = on;
+  if (on) {
+    const timer = setInterval(async () => {
+      if (!state.duplexCurrent || state.duplexCurrent.status !== 'active') { stopDuplexFeeds(); return; }
+      try {
+        if (kind === 'audio') {
+          // one ~1s window per append: Omni-Flow duplex advances one step per input.append
+          const res = await postDuplexAppend({ audio: pcmBase64(16000) });
+          if (res.audio_accepted) state.duplexFeed.audioSent += 1;
+        } else {
+          const res = await postDuplexAppend({ video_frames: [syntheticJpegBase64()] });
+          if (res.video_accepted) state.duplexFeed.videoSent += 1;
+        }
+        renderDuplexFeedStats();
+      } catch (err) {
+        stopDuplexFeeds(); toast('流式输入失败：' + err.message, 'err');
+      }
+    }, 1000);
+    state.duplexFeed[kind === 'audio' ? 'audioTimer' : 'videoTimer'] = timer;
+  } else {
+    const key = kind === 'audio' ? 'audioTimer' : 'videoTimer';
+    clearInterval(state.duplexFeed[key]); state.duplexFeed[key] = null;
+  }
+  renderDuplexFeedStats();
+}
+
+async function sendOneDuplexInput() {
+  const cur = state.duplexCurrent;
+  if (!cur || cur.status !== 'active') { toast('没有进行中的会话', ''); return; }
+  const inputs = cur.inputs || {};
+  const body = {};
+  if (inputs.audio) body.audio = pcmBase64(16000);
+  if (cur.mode === 'video' && inputs.video) body.video_frames = [syntheticJpegBase64()];
+  if (!body.audio && !body.video_frames) { toast('当前没有开启任何输入（audio / video）', ''); return; }
+  try {
+    const res = await postDuplexAppend(body);
+    if (res.audio_accepted) state.duplexFeed.audioSent += 1;
+    if (res.video_accepted) state.duplexFeed.videoSent += 1;
+    if (!res.accepted) toast('输入被丢弃：对应输入开关处于关闭状态', '');
+    renderDuplexFeedStats(); renderDuplexCurrent();
+  } catch (err) { toast('追加输入失败：' + err.message, 'err'); }
+}
+
+async function closeDuplexSession() {
+  if (!state.duplexCurrent) return;
+  try {
+    const data = await api('POST', '/api/chief/realtime/sessions/' + encodeURIComponent(state.duplexCurrent.id) + '/close', { reason: 'user_stop' });
+    stopDuplexFeeds();
+    stopAllDuplexCaptures();
+    state.duplexCurrent = { ...state.duplexCurrent, ...data.session, transcript: state.duplexTranscript || data.session.transcript };
+    if (state.duplexSource) { try { state.duplexSource.close(); } catch (_) { /* ignore */ } state.duplexSource = null; }
+    toast('双工会话已关闭', '');
+    renderDuplexCurrent(); refreshDuplexSessions().catch(() => {});
+  } catch (err) { toast('关闭失败：' + err.message, 'err'); }
+}
+
+let _duplexAudioCtx = null, _duplexAudioNextTime = 0;
+function playDuplexAudio(b64) {
+  if (!b64) return;
+  try {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!_duplexAudioCtx) _duplexAudioCtx = new Ctx();
+    const ctx = _duplexAudioCtx;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    const samples = new Float32Array(bytes.buffer, 0, Math.floor(bytes.byteLength / 4));
+    if (!samples.length) return;
+    const buffer = ctx.createBuffer(1, samples.length, 24000);
+    buffer.getChannelData(0).set(samples);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer; source.connect(ctx.destination);
+    const now = ctx.currentTime;
+    if (_duplexAudioNextTime < now + 0.02) _duplexAudioNextTime = now + 0.02;
+    source.start(_duplexAudioNextTime);
+    _duplexAudioNextTime += buffer.duration;
+  } catch (_) { /* playback must never break console */ }
+}
+
 /* ------------------------------------------------------------------- sync */
 let _refreshTimer = null;
 const _pendingRefresh = new Set();
@@ -906,6 +1688,7 @@ function scheduleRefresh(kind) {
     if (kinds.has('a2a')) { try { await refreshA2A(); } catch (_) { /* ignore */ } }
     if (kinds.has('personas')) { try { await refreshPersonas(); } catch (_) { /* ignore */ } }
     if (kinds.has('memory')) { try { await refreshMemory(); } catch (_) { /* ignore */ } }
+    if (kinds.has('duplex')) { try { await refreshDuplexSessions(); } catch (_) { /* ignore */ } }
     if (kinds.has('status')) { try { await refreshStatus(); } catch (_) { /* ignore */ } }
   }, 220);
 }
@@ -933,18 +1716,40 @@ function handleEvent(e) {
     if (t.startsWith('persona.') || t.startsWith('trial.adopted')) { scheduleRefresh('status'); loadMainMessages().catch(() => {}); }
   } else if (t.startsWith('memory.')) {
     scheduleRefresh('memory');
+  } else if (t.startsWith('duplex.')) {
+    scheduleRefresh('duplex');
+    if (t === 'duplex.closed' || t === 'duplex.error') {
+      refreshDuplexSnapshotSoon();
+      stopDuplexFeeds();
+    }
   }
 }
 
 function connectSSE() {
   const pill = $('#pill-sse');
+  const notifyDebugSse = (open) => {
+    if (window.ChiefDebug && typeof window.ChiefDebug.onSseState === 'function') {
+      try { window.ChiefDebug.onSseState(open); } catch (_) { /* ignore */ }
+    }
+  };
+  const notifyDebugEvent = (event) => {
+    if (window.ChiefDebug && typeof window.ChiefDebug.onGlobalEvent === 'function') {
+      try { window.ChiefDebug.onGlobalEvent(event); } catch (_) { /* ignore */ }
+    }
+  };
   try {
     const es = new EventSource('/api/chief/stream');
-    es.onopen = () => { state.sse = 'open'; pill.textContent = 'SSE 已连接'; pill.className = 'pill live ok'; };
-    es.onerror = () => { state.sse = 'reconnecting'; pill.textContent = 'SSE 重连中…'; pill.className = 'pill live warn'; };
-    es.onmessage = (ev) => { try { handleEvent(JSON.parse(ev.data)); } catch (_) { /* ignore malformed events */ } };
+    es.onopen = () => { state.sse = 'open'; pill.textContent = 'SSE 已连接'; pill.className = 'pill live ok'; notifyDebugSse(true); };
+    es.onerror = () => { state.sse = 'reconnecting'; pill.textContent = 'SSE 重连中…'; pill.className = 'pill live warn'; notifyDebugSse(false); };
+    es.onmessage = (ev) => {
+      try {
+        const event = JSON.parse(ev.data);
+        handleEvent(event);
+        notifyDebugEvent(event);
+      } catch (_) { /* ignore malformed events */ }
+    };
   } catch (_) {
-    state.sse = 'closed'; pill.textContent = 'SSE 不可用（轮询）'; pill.className = 'pill live warn';
+    state.sse = 'closed'; pill.textContent = 'SSE 不可用（轮询）'; pill.className = 'pill live warn'; notifyDebugSse(false);
   }
 }
 
@@ -957,6 +1762,11 @@ function renderAll() {
   renderTrialConsole();
   renderA2A();
   renderMemoryList();
+  renderDuplex();
+  if (state.personaCustomDir) {
+    const hint = $('#persona-dir-hint');
+    if (hint && !hint.textContent) hint.textContent = '自定义人格目录：' + state.personaCustomDir;
+  }
 }
 
 async function loadBootstrap() {
@@ -974,6 +1784,10 @@ async function loadBootstrap() {
   state.audits = data.audits || [];
   state.artifacts = data.artifacts || [];
   state.memories = data.memories || [];
+  state.duplexCapabilities = data.realtime || state.duplexCapabilities;
+  state.duplexSessions = data.realtime_sessions || [];
+  state.personaCustomDir = data.persona_custom_dir || state.personaCustomDir;
+  state.personaProtocol = data.persona_protocol || 'chief.persona/v1';
   renderAll();
   if (state.selectedTaskId) await selectTask(state.selectedTaskId, { silent: true });
 }
@@ -1003,6 +1817,46 @@ function bindEvents() {
   $('#memory-search-form').addEventListener('submit', searchMemory);
   $('#btn-consolidate').addEventListener('click', consolidateMemory);
   $('#btn-probe').addEventListener('click', probeEmbedding);
+
+  // duplex realtime
+  $('#duplex-mode').addEventListener('change', syncDuplexModeFields);
+  $('#duplex-form').addEventListener('submit', createDuplexSession);
+  $('#duplex-live-audio').addEventListener('change', (ev) => {
+    const cur = state.duplexCurrent;
+    if (!ev.target.checked && cur && cur.mode === 'video') {
+      stopDuplexVideoCapture('camera'); stopDuplexVideoCapture('screen');
+      updateDuplexInputs({ video: false, audio: false });
+      return;
+    }
+    updateDuplexInputs({ audio: ev.target.checked });
+    if (!ev.target.checked) stopDuplexMic();
+  });
+  $('#duplex-live-video').addEventListener('change', (ev) => {
+    if (ev.target.checked && state.duplexCurrent && !(state.duplexCurrent.inputs && state.duplexCurrent.inputs.audio)) {
+      toast('视频输入依赖音频输入：请先开启音频输入', 'err');
+      ev.target.checked = false;
+      return;
+    }
+    updateDuplexInputs({ video: ev.target.checked });
+    if (!ev.target.checked) { stopDuplexVideoCapture('camera'); stopDuplexVideoCapture('screen'); }
+  });
+  $('#duplex-live-force').addEventListener('change', (ev) => updateDuplexInputs({ force_listen: ev.target.checked }));
+  $('#duplex-live-slice').addEventListener('change', (ev) => updateDuplexInputs({ max_slice_nums: Number(ev.target.value || 1) }));
+  $('#duplex-feed-audio-btn').addEventListener('click', () => toggleDuplexFeed('audio'));
+  $('#duplex-feed-video-btn').addEventListener('click', () => toggleDuplexFeed('video'));
+  $('#duplex-send-one-btn').addEventListener('click', sendOneDuplexInput);
+  $('#duplex-mic-btn').addEventListener('click', toggleDuplexMic);
+  $('#duplex-cam-btn').addEventListener('click', () => toggleDuplexVideoCapture('camera'));
+  $('#duplex-screen-btn').addEventListener('click', () => toggleDuplexVideoCapture('screen'));
+  $('#duplex-close-btn').addEventListener('click', closeDuplexSession);
+
+  // persona protocol editor
+  $('#btn-persona-template').addEventListener('click', loadPersonaTemplate);
+  $('#btn-persona-schema').addEventListener('click', loadPersonaSchema);
+  $('#btn-persona-validate').addEventListener('click', validatePersonaEditor);
+  $('#btn-persona-save').addEventListener('click', savePersonaEditor);
+  $('#btn-persona-cancel-edit').addEventListener('click', () => { setPersonaEditing(null, '尚未编辑'); $('#persona-json').value = ''; setPersonaResult('已退出编辑。', null); });
+  $('#persona-file-input').addEventListener('change', (ev) => { importPersonaFile(ev.target.files && ev.target.files[0]); ev.target.value = ''; });
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
@@ -1015,11 +1869,43 @@ document.addEventListener('DOMContentLoaded', async () => {
   } catch (err) {
     toast('加载幕僚控制台失败：' + err.message, 'err');
   }
+  const wantsDebug = /\/chief\/debug\/?$/.test(location.pathname) || location.hash === '#debug';
+  if (wantsDebug) switchTab('debug');
+  window.addEventListener('hashchange', () => { if (location.hash === '#debug') switchTab('debug'); });
+  window.addEventListener('beforeunload', () => {
+    const cur = state.duplexCurrent;
+    if (cur && (cur.status === 'active' || cur.status === 'reconnecting')) {
+      try {
+        fetch('/api/chief/realtime/sessions/' + encodeURIComponent(cur.id) + '/close', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'page_unload' }), keepalive: true,
+        }).catch(() => {});
+      } catch (_) { /* ignore */ }
+    }
+    stopDuplexFeeds(); stopAllDuplexCaptures();
+  });
   // Fallback polling when SSE is unavailable/reconnecting.
   setInterval(async () => {
     if (state.sse !== 'open' && state.status) {
       try { await refreshTasks(); await refreshA2A(); } catch (_) { /* ignore */ }
     }
   }, 6000);
+  // keep the active duplex panel's counters fresh while it is open
+  setInterval(async () => {
+    if (state.activeTab === 'duplex' && state.duplexCurrent && state.duplexCurrent.status === 'active') {
+      try {
+        const data = await api('GET', '/api/chief/realtime/sessions/' + encodeURIComponent(state.duplexCurrent.id));
+        if (!state.duplexCurrent || state.duplexCurrent.id !== data.session.id) return;
+        const wasLive = state.duplexCurrent.status === 'active' || state.duplexCurrent.status === 'reconnecting';
+        state.duplexCurrent = { ...data.session, transcript: state.duplexTranscript || data.session.transcript };
+        const stillLive = data.session.status === 'active' || data.session.status === 'reconnecting';
+        if (wasLive && !stillLive) {
+          stopDuplexFeeds(); stopAllDuplexCaptures();
+          if (state.duplexSource) { try { state.duplexSource.close(); } catch (_) { /* ignore */ } state.duplexSource = null; }
+        }
+        renderDuplexCurrent();
+      } catch (_) { /* ignore */ }
+    }
+  }, 2000);
 });
 
