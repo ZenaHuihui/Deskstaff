@@ -41,11 +41,16 @@ export function startProactive() {
       return
     }
     const generation=app.profile.generation
-    const revision=idle.claim(now)
+    const revision=idle.revision
     const current=()=>!stopped && idle.revision===revision && allowed() &&
       !usePerceptionStore.getState().mic.active && generation===useAppStore.getState().profile?.generation
     running=true
     try {
+      // A different tab or device may own the one MiniCPM worker.
+      const metrics = await api.getInferenceMetrics()
+      if (!current()) return
+      if (!metrics?.ok || metrics.active) return touch()
+      idle.claim(Date.now())
       const draft=await api.proactive(generation)
       if (!draft?.ticket || !current()) return
       const result=await api.proactive(generation,draft.ticket)
