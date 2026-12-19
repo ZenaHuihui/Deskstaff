@@ -40,6 +40,7 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 45000): 
 }
 
 export const api = {
+  getInferenceMetrics: () => request<import('../types').InferenceMetrics>('/api/metrics/inference', {cache:'no-store'}, 4300),
   async getHealth(): Promise<HealthInfo> {
     const health = await fetch(root + 'api/chief/health').then(r => r.ok ? r.json() : null).catch(() => null)
     const live = health?.ok && health.model_provider === 'hackson'

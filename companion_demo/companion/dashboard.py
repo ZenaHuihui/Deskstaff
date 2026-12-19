@@ -399,6 +399,9 @@ def handle(chief, method, path, query, body):
                                   timestamp=m["ts"][11:16], where="local",
                                   source="memory" if m["meta"].get("memory_ids") else "local")
                              for m in messages]}
+    if path == "/metrics/inference" and method == "GET":
+        from .inference_metrics import read_metrics
+        return read_metrics(chief.realtime_adapter)
     if path == "/metrics/today" and method == "GET":
         today = datetime.now().date().isoformat()
         return {"memory_added_today": sum(m["created_at"].startswith(today) for m in chief.store.get_memories())}

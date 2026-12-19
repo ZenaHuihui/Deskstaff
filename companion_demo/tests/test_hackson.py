@@ -48,6 +48,33 @@ class HacksonTests(unittest.TestCase):
         self.connect = connection.start()
         self.addCleanup(connection.stop)
 
+    def test_inference_metrics_are_local_and_filtered(self):
+        url = "/api/chief/dashboard/metrics/inference"
+        row = dict(mode="duplex", inputs=["文字", "音频"], client="private", text="private",
+                   steps=14, perf=dict(tts_ms=30, extra="private"))
+        raw = dict(time=1234, engine={"backend":"w4","pid":42}, totals={"busy":3}, active=row,
+                   samples=[{"gpu":i} for i in range(50)], recent=[row]*45)
+        with patch("companion.inference_metrics.HTTPConnection") as conn:
+            response = conn.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps(raw).encode()
+            code, data = self.app.request("GET", url + "?url=http://example.invalid")
+            conn.assert_called_with("127.0.0.1", 8765, timeout=2)
+            conn.return_value.request.assert_called_once_with("GET", "/metrics.json")
+            self.assertEqual(code, 200)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["active"]["steps"], 14)
+            self.assertEqual(data["active"]["perf"], {"tts_ms":30})
+            self.assertEqual(len(data["recent"]), 40)
+            self.assertEqual(len(data["samples"]), 31)
+            self.assertNotIn("private", str(data))
+            self.assertNotIn("pid", data["engine"])
+            response.status = 302
+            self.assertFalse(self.app.request("GET", url)[1]["ok"])
+            response.status = 200
+            response.read.return_value = b"{}"
+            self.assertFalse(self.app.request("GET", url)[1]["ok"])
+
     def test_stream_and_profile_override(self):
         profile = dict.fromkeys(AXES, 0.57)
         code, body = self.app.request("POST", "/api/chief/chat/stream",

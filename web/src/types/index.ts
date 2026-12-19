@@ -6,6 +6,7 @@ export type NavRoute =
   | 'tasks'
   | 'privacy'
   | 'settings'
+  | 'inference'
 
 export type OnboardingStage = 'intro' | 'job' | 'deck' | 'guide' | 'ready'
 
@@ -262,4 +263,34 @@ export interface AdaptiveProfile {
     delta: Partial<PersonaTraitsVector>
     reason: string
   }>
+}
+
+export interface InferenceRun {
+  start: number
+  mode: string
+  transport: string
+  phase: string
+  inputs: string[]
+  style?: string
+  revision?: number
+  steps?: number
+  queued?: number
+  result?: string
+  elapsed_ms?: number
+  first_text_ms?: number
+  first_audio_ms?: number
+  last_ms?: number
+  tps?: number
+  perf?: { prefill_ms?: number; llm_ms?: number; tts_ms?: number; token2wav_ms?: number }
+}
+
+export type InferenceMetrics = {ok:false} | {
+  ok: true
+  time: number
+  since: number
+  engine: {backend?: string; token_graph?:boolean; speech_graph?:boolean; flow_graph?:boolean}
+  totals: {done:number; cancelled:number; error:number; busy:number}
+  active: InferenceRun | null
+  recent: InferenceRun[]
+  samples: {time:number; device?:string; gpu?:number; cpu?:number; vram_mb?:number; total_mb?:number; watts?:number; temp?:number}[]
 }

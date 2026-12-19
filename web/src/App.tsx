@@ -19,6 +19,7 @@ import { PersonalityPage } from './pages/PersonalityPage'
 import { MemoryPage } from './pages/MemoryPage'
 import { TasksPage } from './pages/TasksPage'
 import { PrivacyPage } from './pages/PrivacyPage'
+import { InferencePage } from './pages/InferencePage'
 import { SettingsPage } from './pages/SettingsPage'
 
 export default function App() {
@@ -189,6 +190,7 @@ export default function App() {
                         {route === 'tasks' && <TasksPage />}
                         {route === 'privacy' && <PrivacyPage />}
                         {route === 'settings' && <SettingsPage />}
+                        {route === 'inference' && <InferencePage />}
                       </motion.div>
                     </AnimatePresence>
                   </main>

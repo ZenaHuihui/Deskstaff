@@ -23,6 +23,7 @@ const PAGE_TITLES: Record<string, string> = {
   tasks: '任务',
   privacy: '隐私',
   settings: '设置',
+  inference: '推理观测',
 }
 
 export function TopBar() {

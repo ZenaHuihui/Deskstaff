@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
+  Activity,
   Brain,
   Home,
   KanbanSquare,
@@ -46,6 +47,7 @@ export function CommandPalette() {
       { id: 'go_memory', group: '导航', label: '记忆', icon: Brain, action: () => setRoute('memory') },
       { id: 'go_tasks', group: '导航', label: '任务', icon: KanbanSquare, action: () => setRoute('tasks') },
       { id: 'go_privacy', group: '导航', label: '隐私', icon: ShieldCheck, action: () => setRoute('privacy') },
+      { id: 'go_inference', group: '导航', label: '推理观测', icon: Activity, action: () => setRoute('inference') },
       { id: 'go_settings', group: '导航', label: '设置', icon: Settings, action: () => setRoute('settings') },
       {
         id: 'act_interrupt',

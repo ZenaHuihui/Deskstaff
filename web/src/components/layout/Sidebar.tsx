@@ -1,4 +1,5 @@
 import {
+  Activity,
   Brain,
   Home,
   KanbanSquare,
@@ -21,6 +22,7 @@ const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: typeof Home; shortcu
   { id: 'memory', label: '记忆', icon: Brain, shortcut: '4' },
   { id: 'tasks', label: '任务', icon: KanbanSquare, shortcut: '5' },
   { id: 'privacy', label: '隐私', icon: ShieldCheck, shortcut: '6' },
+  { id: 'inference', label: '推理观测', icon: Activity, shortcut: '8' },
   { id: 'settings', label: '设置', icon: Settings, shortcut: '7' },
 ]
 
@@ -47,7 +49,7 @@ export function Sidebar() {
         </div>
       </div>
 
-      {/* 7 navigation routes */}
+      {/* Navigation */}
       <nav className="flex flex-1 flex-col gap-0.5" aria-label="主导航">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon
