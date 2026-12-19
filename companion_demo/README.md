@@ -1,8 +1,24 @@
-# 幕僚 · Chief of Staff 开发者控制台（含旧版陪伴 Demo）
+# Deskstaff 后端与幕僚开发者控制台（含旧版陪伴 Demo）
 
-> 使用本机 N1X 时请先读 [本地模型、五维人格和 RAG 联调说明](docs/N1X.md)。启动命令为 `data/asr-venv/bin/python run_chief.py --config config/chief.n1x.json`，访问 [本机控制台](http://127.0.0.1:8788/chief)。下文的远程模型和提示词人格说明适用于原版配置。
+> 使用本机 N1X 时请先读 [本地模型、五维人格和 RAG 联调说明](docs/N1X.md)。后端接入层已升级为 **FastAPI + Uvicorn**：在 `companion_demo/` 安装锁定依赖后运行 `python -m companion --config config/chief.n1x.json --no-browser`；旧的 `run_chief.py` 命令仍然兼容（内部转发），未安装 FastAPI 依赖时会自动回退旧版标准库服务。
 
-这里是开发后端和调试控制台。用户界面见 [React 工作台](../web/README.md)。
+这里是开发后端、模型接入与开发者控制台。用户界面见 [React 工作台](../web/README.md)。
+
+## 运行方式速览
+
+| 场景 | 命令（在 `companion_demo/` 下） | 默认端口 | 说明 |
+| --- | --- | --- | --- |
+| 安装依赖（首次/依赖变更） | `python -m pip install -r requirements.lock.txt` | — | 建议先创建虚拟环境；含 FastAPI、Uvicorn、Pydantic、httpx、websockets |
+| N1X 联调（当前主用） | `python -m companion --config config/chief.n1x.json --no-browser` | `8788` | 需先按 [docs/N1X.md](docs/N1X.md) 建立 SSH 转发并启动 N1X 三个服务 |
+| 云端 MAP 实时模型 | `python -m companion --no-browser` | `8765` | 默认读取 `config/chief.json`，需配置 API Key |
+| 零 Key 本地 Mock | `python -m companion --mock --no-browser` | `8765` | 等价于 `--config config/chief.mock.json`，界面/任务/审批/A2A/审计全流程可跑 |
+| 兼容入口 | `python run_chief.py ...` | 同上 | 转发到 `python -m companion`；缺 FastAPI 依赖时自动回退旧版标准库服务 |
+| 显式旧版服务 | `python -m companion --legacy-server ...` 或 `python run_demo.py` | 同上 | 旧版标准库 HTTP 服务（`companion/server.py`），无第三方依赖 |
+
+- 控制台：`http://127.0.0.1:8788/chief`（N1X 配置）或 `http://127.0.0.1:8765/chief`（`chief.json` / `chief.mock.json`）；旧版页面 `/` 仍可访问。
+- FastAPI 自动文档：`/docs`（OpenAPI JSON 为 `/openapi.json`）。
+- 公共参数：`--host` / `--port` / `--db` / `--reset` / `--verbose` / `--no-browser` / `--legacy-server`。
+- `--verbose` 输出 JSON 结构化访问日志（含 `X-Request-ID`、状态码、耗时）；请求/响应正文与密钥不写入日志。
 
 > **产品形态（重要）**：本仓库 `web/` 下的 `/chief`（含「后台调试台」页签 `/chief/debug`）以及旧版 `/` **全部只是开发者控制台**，只用于开发、联调、观察与验收，不是用户级产品前端。**真正的用户级前端/客户端是独立程序**（桌面应用、Web 客户端、Tauri 壳、移动端等），直接调用本后端的 HTTP / SSE 接口；接入契约见 **[docs/CLIENT_API.md](docs/CLIENT_API.md)**，机器可读版本为 `GET /api/chief/client-contract`，CORS 默认放行本机回环来源与 Tauri 来源。
 
@@ -10,20 +26,42 @@
 
 | 界面 | 入口 | 地址 | 说明 |
 | --- | --- | --- | --- |
-| **幕僚 · Chief of Staff（v0.3）** | `python run_chief.py` | `http://127.0.0.1:8765/chief` | 远程 MiniCPM-o-4.5-Realtime（chat + audio/video 双工）、远程/本地可切换 Embedding、标准人格协议 `chief.persona/v1` 与自定义人格、任务状态机与审批、A2A v1.0 连接层、出站闸门、结果隔离区、哈希链审计 |
-| 旧版陪伴 Demo | `python run_demo.py` | `http://127.0.0.1:8765/` | 原有可观察 Demo，保持兼容；`run_chief.py` 启动后也可在 `/` 访问 |
+| **Deskstaff 幕僚后端 + 控制台** | `python -m companion`（旧 `python run_chief.py` 兼容） | `http://127.0.0.1:8788/chief`（N1X）/ `http://127.0.0.1:8765/chief` | FastAPI 接入层 + 现有幕僚业务：对话/记忆/五维人格/任务审批/A2A/双工/审计；N1X 下由 HacksonAdapter 连接 MiniCPM-o 4.5（第 24 层人格向量注入） |
+| 旧版陪伴 Demo | `python run_demo.py` | `http://127.0.0.1:8765/` | 原有可观察 Demo，保持兼容；`python -m companion` 启动后也可在 `/` 访问旧页面 |
 
 > **界面级别声明**：两者均为**开发者级开发控制台**，用于开发、联调、观察与验收；普通用户界面与后续桌面客户端是另一套独立程序，不在本控制台中，也不暴露模型调用、协议解析、向量索引和原始记忆细节。
->
-> **当前实现边界（v0.3）**：整体技术方案按 V3 执行——人格通过标准协议 `chief.persona/v1` 自定义，当前由 `PromptPersonaEngine` 编译为系统提示词（Persona Vector 引擎预留）；主模型支持远程 `MiniCPM-o-4.5-Realtime` 的 **`mode=chat` 文本流** 与 **`mode=audio` / `mode=video` 全双工**（双工对客户端提供输入开关与流式输入/输出接口）；Embedding 支持远程与本地同契约切换；A2A 仅实现 JSON-RPC 出站（`SendMessage` / `GetTask` / `CancelTask`，未启用 SSE/push 与入站）；内置 Research Agent 为本地模拟 A2A 服务，返回明确标注的演示数据；Mock 双工输出同样明确标注为模拟数据；浏览器/GUI Worker（豆包等低信任通道）未在本轮实现。
 
-完整设计与配置说明见 **[docs/CHIEF_DEMO.md](docs/CHIEF_DEMO.md)**。以下是幕僚 v0.3 的快速使用说明，旧版陪伴 Demo 的详细文档保留在本文后半部分。
+> **当前实现边界（接入层 v0.4 / 业务 v0.3）**：
+> - **接入层**：`companion/api/` 提供 FastAPI 应用工厂、分域 Router（meta/dashboard/chat/memory/tasks/personas/realtime/a2a/demo_a2a/legacy）、SSE `StreamingResponse`、统一异常与旧错误体兼容；`companion/cli.py` 用 Uvicorn 启动并管理生命周期；旧版 `companion/server.py` 保留，用于 `--legacy-server` 与缺依赖自动回退。
+> - **人格**：协议 `chief.persona/v1` 支持自定义与试聘；带 `profiles` 的 Hackson 适配器启用 **`VectorPersonaEngine`**（五维 0–1 数值随请求传给模型，在第 24 层注入，不占提示文本；自定义卡按同名 id / `persona_vector_id` / 默认 `linyan` 映射向量；自定义卡的 `engine.type` 仍填 `prompt`）；无 `profiles` 的配置（Mock / 云端 `minicpm_realtime`）使用 Prompt 引擎。
+> - **主模型 provider**：`hackson`（N1X：WS 8765 处理多块/图片/取消，SSE 8766 处理短文本；仅允许回环端点）、`minicpm_realtime`（云端 MAP，chat + audio/video 双工）、`openai_compatible/local`、`mock`。
+> - **Embedding**：N1X 配置为 `local_openai` → `http://127.0.0.1:8001/v1`（Qwen3-Embedding-0.6B，1024 维）；另支持 `remote_openai`/`siliconflow` 与 `hash` 离线兜底。
+> - **实时双工**：React 工作台经 Vite `/ws/perception` 直连 N1X `/ws`；Chief 的通用双工会话管理（REST + SSE、1 秒窗口批处理、静音补窗、自动重连/轮换）只支持 `minicpm_realtime` 与 `mock`，`hackson` 配置下返回 `transport=unsupported`。
+> - **任务与 A2A**：任务规划/审批/执行/成稿落盘；A2A 仅实现 JSON-RPC 出站（`SendMessage` / `GetTask` / `CancelTask`），未启用 SSE/push 与入站；内置 Research Agent 为本地模拟 A2A 服务，Mock 双工同样明确标注模拟数据。
+> - **尚未实现**：多用户隔离与内置公网鉴权、模型训练/微调、物理世界控制、浏览器/GUI Worker 低信任通道。
+
+详细设计见 [docs/CHIEF_DEMO.md](docs/CHIEF_DEMO.md)、[docs/N1X.md](docs/N1X.md)、[docs/Dashboard.md](docs/Dashboard.md)、[docs/Adaptation.md](docs/Adaptation.md)；As-Built 架构与升级方案见仓库根目录《Deskstaff实际技术方案.md》《Deskstaff技术栈升级方案.md》。以下是当前后端快速使用说明，旧版陪伴 Demo 的详细文档保留在本文后半部分。
 
 ---
 
-## 幕僚 v0.3 快速开始
+## 快速开始（FastAPI 接入层）
 
-环境要求：Python 3.10+，**无需安装任何 pip 包**（已在 Python 3.11 / Windows 11 验证）。
+环境要求：**Python 3.11–3.12**（`pyproject.toml`：`>=3.11,<3.13`）；安装锁定依赖（核心依赖约 6 个、传递依赖见 `requirements.lock.txt`）。旧版标准库路径（`--legacy-server` / `run_demo.py`）仍可在无第三方依赖环境下运行。
+
+```powershell
+cd companion_demo
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.lock.txt
+```
+
+```bash
+# macOS / Linux
+cd companion_demo
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.lock.txt
+```
+
+> `pyproject.toml` 同时提供 `uv`/`pip` 可用的项目元数据与可选依赖组（`asr`、`dev`）；如使用本机语音转写，请按 [docs/Adaptation.md](docs/Adaptation.md) 准备 SenseVoice 并在同一环境安装 `sherpa-onnx`、`numpy`。未安装 FastAPI 依赖时，`python -m companion` / `run_chief.py` 会打印提示并自动回退旧版标准库服务。
 
 ### 1. 准备 API Key（远程模式）
 
@@ -40,31 +78,55 @@ Copy-Item .env.example .env
 
 ### 2. 启动
 
+以下命令均在 `companion_demo/` 目录、已安装 `requirements.lock.txt` 的虚拟环境（或同一 Python 环境）中执行；Windows 用 `.venv\Scripts\python`，macOS/Linux 用 `.venv/bin/python`，若已激活虚拟环境可直接写 `python`。
+
 ```powershell
-cd companion_demo
+# 1) N1X 联调主用：先按 docs/N1X.md 建立 SSH 转发并启动 N1X 三个服务
+.venv\Scripts\python -m companion --config config/chief.n1x.json --no-browser
+#    → http://127.0.0.1:8788/chief ，OpenAPI 文档 http://127.0.0.1:8788/docs
 
-# 远程模式（默认读取 config/chief.json：MiniCPM-o-4.5-Realtime + 远程 Embedding）
-python run_chief.py
+# 2) 云端 MAP 实时模式（默认读取 config/chief.json，port 8765，需要 API Key）
+.venv\Scripts\python -m companion --no-browser
 
-# 零 Key 本地 Mock 模式（界面、任务、审批、A2A、审计流程与远程模式一致）
-python run_chief.py --mock
+# 3) 零 Key 本地 Mock 模式（界面、任务、审批、A2A、审计流程与真实模式一致）
+.venv\Scripts\python -m companion --mock --no-browser
 
-# 其他常用参数
-python run_chief.py --port 8770 --no-browser
-python run_chief.py --mock --reset          # 清空幕僚演示数据后重新开始
+# 4) 常用参数
+.venv\Scripts\python -m companion --port 8770 --no-browser
+.venv\Scripts\python -m companion --mock --reset      # 清空幕僚演示数据后重新开始
+.venv\Scripts\python -m companion --verbose           # 输出 JSON 结构化访问日志（含 X-Request-ID）
+
+# 5) 兼容入口与回退
+.venv\Scripts\python run_chief.py --mock --no-browser                  # 旧命令兼容（内部转发到 python -m companion）
+python -m companion --mock --no-browser                                # 当前 Python 未装 FastAPI 依赖时自动回退标准库服务
+.venv\Scripts\python -m companion --legacy-server --mock --no-browser  # 显式使用旧版标准库服务
 ```
 
-启动后自动打开 `http://127.0.0.1:8765/chief`（`--mock` 等价于 `--config config/chief.mock.json`）。旧版页面仍在 `http://127.0.0.1:8765/`，旧版入口 `python run_demo.py` 保持不变。
+启动参数：`--config`、`--mock`、`--host`、`--port`、`--db`、`--reset`、`--verbose`、`--no-browser`、`--legacy-server`。启动后自动打开控制台（默认 `open_browser=true`，`--no-browser` 关闭）。`--mock` 等价于 `--config config/chief.mock.json`。旧版页面仍在 `/`，旧版演示入口 `python run_demo.py` 保持不变。
 
-### 3. 主模型：远程 MiniCPM-o-4.5-Realtime
+### 3. 主模型接入（多 provider）
+
+| `model.provider` | 使用配置 | 适配器 | 说明 |
+| --- | --- | --- | --- |
+| `hackson`（当前 N1X 主用） | `config/chief.n1x.json` | `HacksonAdapter`（`companion/hackson_model.py`） | 只允许回环端点：短文本/无图/不可取消走 HTTP SSE `127.0.0.1:8766/v1/stream`；多块文本、含图或可取消走 WS `127.0.0.1:8765/ws`（512 字符分块，最多 24 push + 1 finish，图片计入块预算）；对话/成稿附带 `personality` 五维并由 `ready.personality` 回显校验；规划与记忆提取不注入 |
+| `minicpm_realtime`（云端） | `config/chief.json` | `MiniCPMRealtimeAdapter` + `MiniCPMDuplexTransport` | 云端 MAP Realtime：`mode=chat` 文本流与 `mode=audio / video` 全双工；Bearer `MAP_API_KEY`；通用双工会话管理（见第 6 节）可用 |
+| `openai_compatible` / `local` / `openai` | `config/local.example.json` 等 | `OpenAICompatibleAdapter` | 本地 vLLM / llama.cpp 等 OpenAI 兼容 `chat/completions` 流式端点 |
+| `mock` | `config/chief.mock.json` | `ChiefMockAdapter` / `MockModelAdapter` + `MockDuplexTransport` | 零 Key、零权重演示与测试；输出明确标注模拟数据 |
+
+**云端 MiniCPM-o-4.5-Realtime 协议要点（`minicpm_realtime`）**
 
 - 端点：`wss://api.modelbest.cn/v1/realtime?mode=chat&model=MiniCPM-o-4.5-Realtime`（`config/chief.json` 可改）
 - 鉴权：WebSocket Upgrade 请求头 `Authorization: Bearer <MAP_API_KEY>`
 - chat 协议：`session.queue_done` → `session.init {payload:{}}` → `session.created` → `input.append {messages, streaming:true, generation, tts:{enabled:false}}` → `response.output.delta (kind=text)` → `response.done` → `session.close`
 - 双工协议：`mode=audio` / `mode=video`，`session.init {system_prompt, config:{generate_audio, tts_enabled, length_penalty}}` → `input.append {audio (base64 f32le PCM 16kHz 单声道), video_frames (base64 JPEG，仅 video), force_listen, max_slice_nums}` → `response.output.delta {kind: listen|text|audio}`（音频 24kHz f32le PCM base64）→ `session.closed`；audio 会话上限 600s、video 300s
-- 实现：`companion/ws_client.py`（标准库 RFC 6455 客户端）+ `companion/remote_model.py`（`MiniCPMRealtimeAdapter`，chat）+ `companion/duplex.py`（`MiniCPMDuplexTransport` / `MockDuplexTransport`）；`model.provider = "minicpm_realtime"` 时启用
+- 实现：`companion/ws_client.py`（标准库 RFC 6455 客户端，Phase 2 计划替换为 `websockets`）+ `companion/remote_model.py`（`MiniCPMRealtimeAdapter`，chat）+ `companion/duplex.py`（`MiniCPMDuplexTransport` / `MockDuplexTransport`）；`model.provider = "minicpm_realtime"` 时启用
 - 离线记忆整理复用同一 `mode=chat` 接口（`model.offline` 覆盖 `max_tokens` 等参数）
 - 未配置 Key 时启动不会崩溃：状态条显示“未配置”，对话/双工返回明确错误；主动接入远程后若排队/超时会以错误返回，不伪造成功
+
+**N1X 本机推理（`hackson`，当前主用）**
+
+- 端点：WS `ws://127.0.0.1:8765/ws`、HTTP SSE `http://127.0.0.1:8766/v1/stream`，经 SSH 本地端口转发到 N1X 的推理服务；`hackson` 适配器强制校验目标必须是回环地址。部署、健康检查与真机联调步骤见 [docs/N1X.md](docs/N1X.md)。
+- 适配器返回的推理回执包含 `first_text_ms / finish_ms / injection_steps / personality / steering / transport`；模型忙（`busy` 或 HTTP 409）统一抛 `ModelBusy`，HTTP 层返回 `409 {"error":{"code":"model_busy",...}}`。
 
 ### 4. Embedding 选型与本地化
 
@@ -94,6 +156,8 @@ python run_chief.py --mock --reset          # 清空幕僚演示数据后重新�
 
 本地用 vLLM / SGLang / llama.cpp / Ollama / Xinference 暴露同形状 `/v1/embeddings` 即可。`provider` 支持 `remote_openai` / `siliconflow` / `local_openai` / `local` / `openai_compatible`（按 base_url 判断）/ `hash`（零下载兜底）。向量签名 `mode:model@endpoint` 变化会自动重建本地索引；控制台“记忆与模型”页可一键检查 Embedding 连接。
 
+> **N1X 主用配置**：`config/chief.n1x.json` 直接使用 `provider=local_openai`、`base_url=http://127.0.0.1:8001/v1`、`model=Qwen3-Embedding-0.6B`、`dimension=1024`、`use_api_key=false`、`probe_loopback=true`（经 `/health` 探活），不依赖任何 API Key；部署与启动方式见 [docs/N1X.md](docs/N1X.md)。
+
 ### 5. 人格标准协议 `chief.persona/v1` 与自定义人格
 
 人格不再是写死在代码里的文案，而是可校验、可导入导出的 JSON 文档（JSON Schema：`personas/persona.schema.json`；内置示例：`personas/*.persona.json`）：
@@ -114,7 +178,8 @@ python run_chief.py --mock --reset          # 清空幕僚演示数据后重新�
 ```
 
 - **自定义方式**：把 `<id>.persona.json` 放进 `data/personas/`（配置 `chief.persona_dir`，热加载，无需重启），或在「人格试聘」页 JSON 编辑器里载入模板 / 导入文件 / 校验 / 保存；也可调用 API：`GET /api/chief/personas/schema`、`POST /api/chief/personas/validate`、`POST /api/chief/personas`、`PUT|DELETE /api/chief/personas/{id}`、`GET /api/chief/personas/{id}`（导出）。
-- **校验规则**：`schema` 固定 `chief.persona/v1`；`id` 小写 slug（内置 `linyan/adou/chenmo` 保留只读）；未知字段拒绝（扩展放 `extensions`）；`capabilities.tools` 只能从 `local.organize / local.summarize / local.commit / external.research` 选择；`engine.type` 在 v0.3 仅支持 `prompt`（`vector` 明确提示为后续预留）。
+- **校验规则**：`schema` 固定 `chief.persona/v1`；`id` 小写 slug（内置 `linyan/adou/chenmo` 保留只读）；未知字段拒绝（扩展放 `extensions`）；`capabilities.tools` 只能从 `local.organize / local.summarize / local.commit / external.research` 选择；人格卡 `engine.type` 仍填 `prompt`（`vector` 在协议校验中提示为预留）。
+- **运行时人格引擎（与配置相关）**：`hackson`（N1X）适配器带 `model.profiles`，启用 `VectorPersonaEngine`——按"同名人格 id → `engine.persona_vector_id` → 默认 `linyan`"选取五维向量（0–1），随请求发给 MiniCPM-o 在指定层（第 24 层）注入，人格文案不进入提示词，任务规划与记忆提取关闭注入；`mock` / `minicpm_realtime` 等无 `profiles` 的配置使用 `PromptPersonaEngine` 编译人格系统提示词。可用 `inference.personality`、`inference.steering.layer`、`inference.injection_steps` 核对实际注入。
 - **即刻可用**：保存后的自定义人格会出现在列表中，可设为当前、发起试聘/录用，并自动用于对话、任务与实时双工；删除当前自定义人格会自动回退 `linyan`；无效文件不加载并在 `invalid_custom` 中报告。
 - 详细字段表与示例见 [docs/CHIEF_DEMO.md](docs/CHIEF_DEMO.md) 第 5 节。
 
@@ -146,12 +211,12 @@ python run_chief.py --mock --reset          # 清空幕僚演示数据后重新�
 | 顶部状态条 | 模型 / Embedding / 人格 / SSE；SSE 实时刷新任务、审批、Job、审计、试聘与记忆，断开时自动轮询兜底 |
 | **后台调试台（页签 07）** | 与主控制台同一页面、同一浅色主题（`/chief#debug`，`/chief/debug` 为同页别名并自动切到该页签）：双工会话创建/切换、麦克风/摄像头/屏幕共享/模拟流/手动 base64 输入采集与流式写入、原始事件列表与导出、全局事件总线、任意 HTTP 请求回放（详见 docs/CHIEF_DEMO.md 7.1） |
 
-### 8. 幕僚 v0.3 关键流程与接口
+### 8. 幕僚后端关键流程与接口
 
 `POST /api/chief/chat` → 意图路由：
 
-- **接话**：检索本地长期记忆 → 提示词人格 + 记忆上下文 → 模型回复。
-- **立项**：模型给出结构化步骤计划（失败回退确定性模板，`planner_source` 标注）→ 本地步骤自动执行；外部调研步骤由 Egress Gate 生成最小载荷（仅 `query / constraints / schemaVersion`）并脱敏 → 无 Grant 时创建审批（`AWAITING_APPROVAL`，不派发）→ 批准后 `SendMessage` + `GetTask` 轮询（8 个 `TaskState` 全映射，未知状态失败关闭）→ Artifact 进入结果隔离区（`UNTRUSTED_EXTERNAL` + 注入特征检测）→ 本地成稿 → 写入 `data/chief/幕僚交付-<task>.md` → 汇报进主会话。
+- **接话**：检索本地长期记忆 → Hackson/N1X 模式下人格以五维向量在第 24 层注入（系统提示只含中性约束；Prompt 模式则附人格文案），并拼入记忆上下文 → 模型回复（SSE `/api/chief/chat/stream` 逐段返回 `delta`，末尾 `done` 含 `memories`、`inference`、`memory_warning`）。
+- **立项**：模型给出结构化步骤计划（失败回退确定性模板，`planner_source` 标注）→ 本地步骤自动执行；外部调研步骤由 Egress Gate 生成最小载荷（仅 `query / constraints / schemaVersion`）并脱敏 → 无 Grant 时创建审批（`AWAITING_APPROVAL`，不派发）→ 批准后 `SendMessage` + `GetTask` 轮询（8 个 `TaskState` 全映射，未知状态失败关闭）→ Artifact 进入结果隔离区（`UNTRUSTED_EXTERNAL` + 注入特征检测）→ 本地成稿 → 写入 `data/chief/n1x/幕僚交付-<task>.md`（默认配置为 `data/chief/`）→ 汇报进主会话。
 - **试聘**：独立 `session_id`，强制只走对话通道，不立项、不检索/写入长期记忆；淘汰级联删除；录用切换当前人格。
 - **审计**：`awaiting_approval / allow / deny` 只记元数据、载荷哈希、脱敏命中与哈希链，不落载荷原文；`GET /api/chief/audit` 可校验链完整性。
 
@@ -160,7 +225,7 @@ python run_chief.py --mock --reset          # 清空幕僚演示数据后重新�
 | 分类 | 接口 |
 | --- | --- |
 | 总览 | `GET /api/chief/health`、`GET /api/chief/bootstrap`、`GET /api/chief/system/status`、`GET /api/chief/client-contract`（外部客户端接入契约）、`POST /api/chief/system/probe`、`GET /api/chief/stream` |
-| 对话/人格 | `POST /api/chief/chat`、`GET /api/chief/personas`、`GET /api/chief/personas/schema`、`GET /api/chief/personas/{id}`、`POST /api/chief/personas`、`PUT|DELETE /api/chief/personas/{id}`、`POST /api/chief/personas/validate`、`POST /api/chief/personas/active`、`GET/POST /api/chief/personas/trials`、`POST /api/chief/personas/trials/{id}/adopt`、`POST /api/chief/personas/trials/{id}/eliminate`、`GET /api/chief/sessions/main`、`GET /api/chief/sessions/{id}/messages` |
+| 对话/人格 | `POST /api/chief/chat`、`GET /api/chief/personas`、`GET /api/chief/personas/schema`、`GET /api/chief/personas/{id}`、`POST /api/chief/personas`、`PUT / DELETE /api/chief/personas/{id}`、`POST /api/chief/personas/validate`、`POST /api/chief/personas/active`、`GET/POST /api/chief/personas/trials`、`POST /api/chief/personas/trials/{id}/adopt`、`POST /api/chief/personas/trials/{id}/eliminate`、`GET /api/chief/sessions/main`、`GET /api/chief/sessions/{id}/messages` |
 | 实时双工 | `GET /api/chief/realtime/capabilities`、`GET/POST /api/chief/realtime/sessions`、`GET /api/chief/realtime/sessions/{id}`、`PATCH /api/chief/realtime/sessions/{id}/inputs`、`POST /api/chief/realtime/sessions/{id}/input/audio`、`POST /api/chief/realtime/sessions/{id}/input/video`、`POST /api/chief/realtime/sessions/{id}/input/append`、`GET /api/chief/realtime/sessions/{id}/events`、`GET /api/chief/realtime/sessions/{id}/stream`、`POST /api/chief/realtime/sessions/{id}/close` |
 | 任务/审批 | `GET /api/chief/tasks`、`GET /api/chief/tasks/{id}`、`POST /api/chief/tasks/{id}/cancel`、`GET /api/chief/approvals`、`POST /api/chief/approvals/{id}/approve`、`POST /api/chief/approvals/{id}/reject` |
 | A2A | `GET/POST /api/chief/agents`、`GET /api/chief/grants`、`POST /api/chief/grants/{id}/revoke`、`GET /api/chief/jobs`、`POST /api/chief/jobs/{id}/respond`、`GET /api/chief/audit`、`GET /api/chief/artifacts` |
@@ -171,27 +236,36 @@ python run_chief.py --mock --reset          # 清空幕僚演示数据后重新�
 
 | 路径 | 作用 |
 | --- | --- |
-| `run_chief.py` | 幕僚控制台启动入口（支持 `--mock` / `--config` / `--reset` / `--port`） |
-| `config/chief.json` / `config/chief.mock.json` / `.env.example` | 远程配置（含 duplex 配置）/ 零 Key 配置 / Key 模板 |
+| `pyproject.toml`、`requirements.lock.txt` | 项目元数据与依赖声明、锁定依赖（FastAPI / Uvicorn / Pydantic / httpx / websockets；`asr`、`dev` 为可选组） |
+| `companion/__main__.py`、`companion/cli.py` | 统一启动入口 `python -m companion`：参数解析、Uvicorn 启动、可选自动开浏览器、生命周期关闭 |
+| `companion/legacy_launcher.py` | 旧版标准库服务启动器（`--legacy-server` 或缺 FastAPI 依赖时回退使用） |
+| `companion/api/` | FastAPI 接入层：`app.py`（应用工厂/中间件/生命周期）、`deps.py`（服务装配与依赖注入）、`errors.py`（旧错误体兼容）、`common.py`（请求体读取/CORS 判定）、`runtime.py`（线程池调用）、`routers/` 分域路由（meta/dashboard/chat/memory/tasks/personas/realtime/a2a/demo_a2a/legacy） |
+| `companion/logging_setup.py` | JSON 结构化日志、request id 上下文与访问日志格式化 |
+| `run_chief.py` | 兼容入口（转发到 `python -m companion`；保留 `--mock` / `--config` / `--reset` / `--port` / `--verbose` / `--legacy-server`） |
+| `config/chief.n1x.json` / `config/chief.json` / `config/chief.mock.json` / `.env.example` | N1X 主配置（hackson + local_openai Qwen，port 8788）/ 远程配置（minicpm_realtime + remote_openai，含 duplex）/ 零 Key 配置 / Key 模板 |
 | `personas/persona.schema.json`、`personas/*.persona.json` | 人格标准协议 JSON Schema 与内置示例（林砚 / 阿豆 / 陈默） |
-| `companion/ws_client.py`、`companion/remote_model.py`、`companion/duplex.py` | 标准库 WebSocket 客户端、MiniCPM-o Realtime chat 适配器、audio/video 双工传输与 Mock 双工 |
+| `companion/hackson_model.py`、`companion/remote_model.py`、`companion/ws_client.py`、`companion/duplex.py` | N1X Hackson 适配器（SSE/WS 双传输、512 字符分块、五维透传）、云端 MiniCPM-o Realtime chat 适配器、标准库 WebSocket 客户端、audio/video 双工传输与 Mock 双工 |
 | `companion/embeddings.py` | 远程 / 本地 OpenAI 兼容 Embedding，环境变量密钥与自动重试 |
-| `companion/personas.py` | `chief.persona/v1` 校验/规范化、`PersonaRegistry` 自定义人格注册表、`PromptPersonaEngine`（Vector 预留） |
+| `companion/personas.py` | `chief.persona/v1` 校验/规范化、`PersonaRegistry` 自定义人格注册表、`PromptPersonaEngine` 与 `VectorPersonaEngine`（Hackson 第 24 层五维向量注入） |
+| `companion/adaptation.py` | 通话/文本中的人格有界演化规则与通话事实提取 |
 | `companion/a2a.py`、`companion/demo_agent.py` | A2A 协议助手 / 出站脱敏 / 注入检测 / 演示 Research Agent |
-| `companion/chief*.py` | 幕僚服务：状态与人格、对话与记忆、任务与审批、A2A 与审计、执行器、双工会话与流式输入、HTTP 路由 |
+| `companion/chief*.py`、`companion/dashboard.py`、`companion/call_asr.py` | 幕僚服务：状态与人格、对话与记忆、任务与审批、A2A 与审计、执行器、双工会话与流式输入、工作台数据模型、本机 SenseVoice 转写 |
 | `web/chief.html` / `web/chief.css` / `web/chief.js` / `web/chief-debug.js` | 单页幕僚开发者控制台（含实时双工、自定义人格编辑器与「后台调试台」页签模块） |
-| `tests/test_ws_remote.py`、`test_embeddings_remote.py`、`test_a2a.py`、`test_chief_api.py`、`test_chief_a2a.py`、`test_persona_protocol.py`、`test_duplex_realtime.py`、`test_duplex_transport.py` | 新增测试（原有 49 个 + 新增 56 个 = 105 个） |
-| `docs/CHIEF_DEMO.md` | 幕僚 v0.3 详细配置、人格协议、双工接口与边界说明 |
+| `tests/test_api_fastapi.py` 及既有测试模块 | 新增 FastAPI 接入层契约测试 8 条；连同既有测试共 **149 个测试** |
+| `docs/CHIEF_DEMO.md`、`docs/N1X.md`、`docs/Dashboard.md`、`docs/Adaptation.md` | 幕僚详细配置、N1X 联调、工作台 API/音视频协议、实时通话记忆与人格演化说明 |
 | `docs/CLIENT_API.md` | 外部用户级客户端接入契约：基础约定、CORS、接口清单、双工流式输入/输出、示例与边界 |
 
 ### 10. 测试
 
 ```powershell
 cd companion_demo
+# 推荐：在已安装 requirements.lock.txt 的虚拟环境中运行（包含 FastAPI 契约测试）
+.venv\Scripts\python -m unittest discover -s tests -q
+# 系统 Python 未安装 FastAPI 依赖时同样可运行，8 条 FastAPI 契约测试自动跳过
 python -m unittest discover -s tests -q
 ```
 
-覆盖：远程 Realtime chat WebSocket 协议（本地假服务）、远程/本地 Embedding 契约与 Key 隔离、A2A 8 状态映射与 Card 校验、标准人格协议校验/自定义人格 CRUD/热加载/试聘隔离、本地/外部任务全流程、审批拒绝/批准/Grant 复用、金丝雀脱敏、外部提示注入隔离、未知状态失败关闭、审计链篡改检测、audio/video 双工会话/输入开关/流式 PCM 与 JPEG 输入/事件 SSE/关闭生命周期与假 WebSocket 双工协议（含发送背压不误杀、大输出帧跨 0.5s 到达不丢帧边界/不误判关闭、发送失败自动重连、到点自动续接与关闭两种语义、视频帧必随音频发送/静音承载/视频依赖音频校验）；原有 49 个旧版测试保持通过，**共 105 个测试**。
+覆盖：远程 Realtime chat WebSocket 协议（本地假服务）、远程/本地 Embedding 契约与 Key 隔离、A2A 8 状态映射与 Card 校验、标准人格协议校验/自定义人格 CRUD/热加载/试聘隔离、本地/外部任务全流程、审批拒绝/批准/Grant 复用、金丝雀脱敏、外部提示注入隔离、未知状态失败关闭、审计链篡改检测、audio/video 双工会话/输入开关/流式 PCM 与 JPEG 输入/事件 SSE/关闭生命周期与假 WebSocket 双工协议（含发送背压不误杀、大输出帧跨 0.5s 到达不丢帧边界/不误判关闭、发送失败自动重连、到点自动续接与关闭两种语义、视频帧必随音频发送/静音承载/视频依赖音频校验）；**FastAPI 接入层契约测试**覆盖健康/契约/人格 Schema、工作台入职与记忆 CRUD、对话 JSON 与 SSE 事件序列、错误体与 400/409 语义、任务生命周期、双工会话生命周期、演示 A2A、旧版 `/api/*` 与 `/chief` 静态页、CORS/Request-ID、OpenAPI。当前全量共 **149 个测试**（系统 Python 缺 FastAPI 时 8 条自动跳过）。
 
 ---
 
@@ -213,7 +287,7 @@ python -m unittest discover -s tests -q
 
 ## 1. 一键启动
 
-要求：Python 3.10+（已在 Python 3.11 / Windows 11 验证）。基础控制台、测试、下游示例**无需安装任何 pip 包**，不需要 Tkinter 或桌面图形环境（除打开浏览器查看界面外）。
+要求：Python 3.10+（已在 Python 3.11 / Windows 11 验证）。**旧版陪伴 Demo 与标准库回退路径（`--legacy-server`）无需安装任何 pip 包**，不需要 Tkinter 或桌面图形环境（除打开浏览器查看界面外）；FastAPI 接入层（`python -m companion` 默认路径）需要 Python 3.11–3.12 并按上文安装 `requirements.lock.txt`。
 
 进入解压后的项目根目录（包含 `run_demo.py` 的目录）：
 
@@ -520,7 +594,7 @@ score = 0.72 × cosine
 | 方法与路径 | 说明 |
 |---|---|
 | `GET /api/memory/status` | 返回记忆模块状态：Embedding provider/model/dimension/signature、向量索引统计与上次重建、提取模型配置、检索参数、维护历史、告警；密钥脱敏 |
-| `POST /api/memory/search` | 请求 `{"query": "...", "top_k": 3, "type": "semantic|episodic|procedural", "include_context": true, "record_access": true}`；返回 `hits`（含 `score`、`cosine`）、`context`、所用 Embedding 信息与耗时。参数错误 400，Embedding 后端不可用 503 `memory_backend_unavailable` |
+| `POST /api/memory/search` | 请求 `{"query": "...", "top_k": 3, "type": "semantic / episodic / procedural", "include_context": true, "record_access": true}`；返回 `hits`（含 `score`、`cosine`）、`context`、所用 Embedding 信息与耗时。参数错误 400，Embedding 后端不可用 503 `memory_backend_unavailable` |
 | `POST /api/memory/reindex` | 请求可选 `{"reason": "..."}`；按当前 Embedding 后端重建全部向量并返回结果与最新状态 |
 | `POST /api/memory/consolidate` | 运行一次离线记忆整理（提取模型调用 + 解析 + 去重写入 + 维护） |
 | `GET /api/memories?q=&type=&limit=` | 长期记忆列表/混合检索（`q` 非空时返回 `search_score`、`score`、`cosine`） |
@@ -655,7 +729,9 @@ python -m unittest discover -s tests -v
 
 ---
 
-## 14. 文件结构
+## 14. 文件结构（旧版 Demo 视角）
+
+> 当前 FastAPI 接入层与工程基座新增：`companion/api/`（`app.py`、`deps.py`、`errors.py`、`common.py`、`runtime.py`、`routers/`）、`companion/cli.py`、`companion/__main__.py`、`companion/legacy_launcher.py`、`companion/logging_setup.py`、`pyproject.toml`、`requirements.lock.txt`；幕僚业务模块（`chief*.py`、`memory*.py`、`a2a.py`、`hackson_model.py` 等）位于同一 `companion/` 目录。下方为旧版 Demo 的文件说明。
 
 ```text
 companion_demo/

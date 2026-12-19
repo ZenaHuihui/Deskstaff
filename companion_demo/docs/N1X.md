@@ -94,11 +94,14 @@ ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 \
   -L 127.0.0.1:8001:127.0.0.1:8001 "$N1X"
 ```
 
-在 Mac 的 `Deskstaff/companion_demo` 下启动业务后端。已经运行时无需重复启动。
+在 Mac 的 `companion_demo` 下启动业务后端（FastAPI 接入层）。首次使用或依赖变更时，在当前 Python 环境安装锁定依赖 `python -m pip install -r requirements.lock.txt`。已经运行时无需重复启动。
 
 ```bash
-data/asr-venv/bin/python run_chief.py --config config/chief.n1x.json --no-browser
+data/asr-venv/bin/python -m pip install -r requirements.lock.txt   # 首次/依赖变更时执行
+data/asr-venv/bin/python -m companion --config config/chief.n1x.json --no-browser
 ```
+
+> 旧的 `data/asr-venv/bin/python run_chief.py --config config/chief.n1x.json --no-browser` 仍兼容（内部转发到 `python -m companion`）；若该环境未安装 FastAPI 依赖，会自动回退旧版标准库服务，也可显式加 `--legacy-server`。FastAPI 文档位于 `http://127.0.0.1:8788/docs`。
 
 另开终端，在同一目录执行测试。第二条用临时数据库启动独立业务服务，写入两条测试记忆，验证搜索结果、流式回复和向量注入，结束时清理测试数据。它会短暂使用 MiniCPM，请在通话空闲时运行。
 
