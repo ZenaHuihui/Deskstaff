@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { api } from '../lib/api'
+import { useState, useEffect } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { AlertCircle, Plus, X } from 'lucide-react'
 import type { TaskItem, TaskStatus } from '../types'
@@ -12,6 +13,63 @@ const COLS: Array<{ status: TaskStatus; title: string; dot: string; hint: string
   { status: 'blocked', title: 'Blocked', dot: 'bg-warn', hint: '等待你/外部' },
   { status: 'done', title: 'Done', dot: 'bg-accent', hint: '已归档' },
 ]
+
+const taskLabels: Record<string,string> = {
+  FAILED:'失败', GATE_DENIED:'已拒绝', CANCELED:'已取消', EXPIRED:'已过期', RUNNING:'执行中',
+  AWAITING_APPROVAL:'待审核', WAITING_EXTERNAL:'等待外部结果', WAITING_USER:'待补充',
+  COMPLETED:'已完成', PLANNING:'规划中', PENDING:'待执行', VERIFYING:'核验中',
+}
+
+function ManagedTask({task}: {task:TaskItem}) {
+  const [open, setOpen] = useState(false)
+  const [detail, setDetail] = useState<Awaited<ReturnType<typeof api.managedTask>>>(null)
+  const [pending, setPending] = useState(false)
+  const [answer, setAnswer] = useState('')
+  const toast = useAppStore(s=>s.pushToast)
+  useEffect(()=>{
+    if (!open) return
+    let current = true
+    api.managedTask(task.id).then(data=>{
+      if (current) {
+        setDetail(data)
+        if (!data) toast({message:'任务详情读取失败', variant:'warn'})
+      }
+    })
+    return ()=>{current=false}
+  }, [open,task.id,task.state,task.updatedAt,toast])
+  const act = async (action: Record<string,string>) => {
+    setPending(true)
+    const result = await api.managedTask(task.id, action)
+    setPending(false)
+    if (!result) toast({message:'操作未生效，请核对任务状态和外派策略',variant:'warn'})
+    else {setDetail(result); setAnswer('')}
+    void useTasksStore.getState().hydrate()
+  }
+  return <>
+    <button type="button" className="mt-2 text-xs font-medium text-primary" aria-expanded={open}
+      onClick={()=>setOpen(!open)}>{open?'收起':task.state==='AWAITING_APPROVAL'?'审核外派':task.state==='COMPLETED'?'查看完整结果':'任务详情'}</button>
+    {open && detail && <div className="mt-2 space-y-2 break-words border-t border-border pt-2 text-xs leading-5">
+      {detail.steps.map((s,i)=><p key={i}>{s.title} · {taskLabels[s.state] || s.state}
+        {s.inference && ' · 向量注入 ' + s.inference.injection_steps + ' 次'}</p>)}
+      {detail.result && <p className="max-h-80 overflow-auto whitespace-pre-wrap select-text">{detail.result}</p>}
+      {detail.approval && detail.state==='AWAITING_APPROVAL' && <>
+        <p>接收方为 {detail.approval.agent}，将发送以下公开查询及格式要求。</p>
+        <p className="rounded bg-bg p-2">{detail.approval.payload.query}</p>
+        <p>批准会为该代理创建 30 天授权。「每次询问」仍需逐次审批。</p>
+        <div className="flex gap-4">
+          <button disabled={pending} className="text-primary" onClick={()=>act({action:'approve', approval_id:detail.approval!.id})}>批准外派</button>
+          <button disabled={pending} className="text-warn" onClick={()=>act({action:'reject', approval_id:detail.approval!.id})}>拒绝外派</button>
+        </div>
+      </>}
+      {detail.job && <>
+        <p>{detail.job.question}</p>
+        <input value={answer} onChange={e=>setAnswer(e.target.value)} placeholder="给外部代理的补充信息" className="w-full rounded border border-border bg-bg p-2"/>
+        <button disabled={pending || !answer.trim()} className="text-primary" onClick={()=>act({action:'respond', job_id:detail.job!.id, answer})}>发送补充信息</button>
+      </>}
+      {task.status==='active' && <button disabled={pending} className="text-warn" onClick={()=>act({action:'cancel'})}>取消任务</button>}
+    </div>}
+  </>
+}
 
 export function TasksPage() {
   const items = useTasksStore((s) => s.items)
@@ -152,6 +210,7 @@ export function TasksPage() {
 
                     <p className="mt-1.5 text-[12px] leading-relaxed whitespace-pre-wrap break-words text-text-2">{task.step}</p>
 
+                    {task.managed && <ManagedTask task={task} />}
                     {task.blockedReason && (
                       <div className="mt-2.5 flex items-start gap-1.5 rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-1.5 text-[11.5px] text-warn">
                         <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" strokeWidth={1.75} />
@@ -163,7 +222,7 @@ export function TasksPage() {
                       <span>{task.managed ? (task.planner === 'fallback' ? '规则规划' : '模型任务') : '手动任务'}</span>
                       <span>{task.updatedAt.replace('T',' ').slice(5,16)}</span>
                       {task.managed ? (
-                        import.meta.env.VITE_PUBLIC_N1X === '1' ? <span>后台任务</span> :
+                        import.meta.env.VITE_PUBLIC_N1X === '1' ? <span>{taskLabels[task.state || ''] || '后台任务'}</span> :
                         <a href={import.meta.env.VITE_CHIEF_URL} target="_blank" rel="noreferrer" className="text-primary">
                           控制台
                         </a>

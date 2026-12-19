@@ -10,11 +10,19 @@ export function toPersonality(t: PersonaTraitsVector) {
   }
 }
 
+export function matchesProfile(signature: string, actual: unknown) {
+  if (!signature || typeof actual !== 'object' || !actual) return false
+  const expected: Record<string, number> = JSON.parse(signature)
+  return Object.keys(expected).length === 5 && Object.keys(actual).length === 5 &&
+    Object.entries(expected).every(([key, value]) => (actual as Record<string, unknown>)[key] === value)
+}
+
 interface Completion {
   event: 'done'
   profile?: AdaptiveProfile
   reply: string
   memories?: {id: number; content: string}[]
+  remembered?: 'created'|'exists'|'skipped'
   memory_warning?: string
   inference?: {injection_steps: number; steering?: {layer: number}; first_text_ms: number}
   task?: {id: string; state: string}

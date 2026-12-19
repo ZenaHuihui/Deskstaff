@@ -8,7 +8,7 @@ import { useAppStore } from '../stores/appStore'
 import { useSessionStore } from '../stores/sessionStore'
 import { usePetStore } from '../stores/petStore'
 import type { PersonaTraitsVector } from '../types'
-import { toPersonality } from './stream'
+import { matchesProfile, toPersonality } from './stream'
 
 const publicN1x = import.meta.env.VITE_PUBLIC_N1X === '1'
 
@@ -45,7 +45,8 @@ class PerceptionManager {
   private extra = ''
   private screenshotUrl = ''
   private styleRevision = 0
-  private lastConfirmed = 0
+  private lastConfirmed = -1
+  private awaitingProfiles: string[] = []
 
   private worker: Worker | null = null
   private fallbackTimer: number | null = null
@@ -88,24 +89,34 @@ class PerceptionManager {
       if (e.event === 'busy') return fail('模型正忙，请稍后重新开启语音')
       if (e.event === 'error' || e.event === 'personality_error') return fail(e.message)
       if (e.event === 'ready') {
+        if (!matchesProfile(this.sentProfile, e.personality)) return fail('初始人格向量与模型回执不符')
+        useSessionStore.setState({lastInference:'向量已同步，等待生成'})
         this.compressed = e.codec === 'ima4'
         store.setWsConnected(true)
-        for (const chunk of this.connectingAudio) this.feed(chunk)
-        this.connectingAudio = []
         pet.setState('listening')
         const traits = useAppStore.getState().hiredPersona?.traits
         if (traits && Object.entries(toPersonality(traits)).some(([key, value]) => e.personality?.[key] !== value)) {
           this.sentProfile = ''
           this.updateProfile(traits)
         }
+        for (const chunk of this.connectingAudio) this.feed(chunk)
+        this.connectingAudio = []
       }
       if (e.event === 'personality_updated') {
+        const expected = this.awaitingProfiles.shift()
+        if (!expected || !matchesProfile(expected, e.personality) || e.revision !== this.styleRevision + 1)
+          return fail('人格向量与模型回执不符，请重新连接')
         this.styleRevision = e.revision
+        if (this.awaitingProfiles.length) return
+        useSessionStore.setState({lastInference:'向量 v' + e.revision + ' 已同步，等待生成'})
         useAppStore.getState().pushToast({message:'通话已同步人格 v' + e.revision})
       }
       if (e.event !== 'ack') return
       this.pending = Math.max(0, this.pending - 1)
-      if (e.revision === this.styleRevision && e.revision > this.lastConfirmed && e.revision_steps > 0) {
+      if (!this.awaitingProfiles.length && e.revision === this.styleRevision && e.revision_steps > 0) {
+        useSessionStore.setState({lastInference:'向量 v' + e.revision + ' · 已注入 ' + e.revision_steps + ' 次'})
+      }
+      if (!this.awaitingProfiles.length && e.revision === this.styleRevision && e.revision > this.lastConfirmed && e.revision_steps > 0) {
         this.lastConfirmed = e.revision
         useAppStore.getState().pushToast({message:'人格 v' + e.revision + ' 已实际注入'})
       }
@@ -139,6 +150,8 @@ class PerceptionManager {
     const personality = toPersonality(traits)
     const signature = JSON.stringify(personality)
     if (this.ws?.readyState === WebSocket.OPEN && usePerceptionStore.getState().wsConnected && signature !== this.sentProfile) {
+      this.awaitingProfiles.push(signature)
+      useSessionStore.setState({lastInference:'正在同步向量'})
       this.ws.send(JSON.stringify({op:'set_personality',personality}))
       this.sentProfile = signature
     }
@@ -177,7 +190,8 @@ class PerceptionManager {
       useSessionStore.getState().appendMessage({role:'user', content:result.transcript})
     }
     if (result.saved) app.pushToast({message:'已记入长期记忆，可在记忆页核对'})
-    if (latest && result.profile.version > latest.version) this.updateProfile(result.profile.traits_vector)
+    const current = useAppStore.getState().profile
+    if (current && current.generation === profile.generation) this.updateProfile(current.traits_vector)
     return {facts: result.hits?.map(hit => hit.content) || [], transcript: result.transcript || ''}
   }
 
@@ -248,7 +262,7 @@ class PerceptionManager {
       if (this.filled < 16000 && !release && !(this.extra && this.pending < 2)) continue
       this.samples.fill(0, this.filled)
       this.filled = 0
-      if (this.pending >= 3 || this.ws.bufferedAmount > 300000) {
+      if (this.pending >= (phrase || this.extra ? 5 : 3) || this.ws.bufferedAmount > 300000) {
         if (phrase) void this.enrich(this.ws, 'voice', phrase)
         s.patchMic({lastError:'推理积压，已跳过一段声音'})
         continue
@@ -476,6 +490,13 @@ class PerceptionManager {
   async enableMic(): Promise<boolean> {
     const store = usePerceptionStore.getState()
     if (store.mic.active || this.micStream) return true
+    if (!useAppStore.getState().profile) {
+      await useAppStore.getState().hydrateBootstrap()
+      if (!useAppStore.getState().profile) {
+        useAppStore.getState().pushToast({message:'角色尚未同步，请检查工作台连接',variant:'warn'})
+        return false
+      }
+    }
     if (store.mic.permission === 'requesting') return false
     if (store.pausedAll) {
       useAppStore.getState().pushToast({message:'感知已暂停，请在设置中恢复后再开麦',variant:'warn'})
@@ -610,7 +631,10 @@ class PerceptionManager {
     this.compressed = false
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({op:'cancel'}))
     socket?.close()
-    this.filled = this.pending = this.playAt = this.styleRevision = this.lastConfirmed = 0
+    this.filled = this.pending = this.playAt = this.styleRevision = 0
+    this.awaitingProfiles = []
+    this.lastConfirmed = -1
+    if (socket) useSessionStore.setState({lastInference:''})
     this.spokenId = this.extra = this.screenshotUrl = ''
     s.setWsConnected(false)
     if (socket) usePetStore.getState().setState('idle')

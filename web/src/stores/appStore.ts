@@ -221,12 +221,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   setToneMode: (mode) => set({ toneMode: mode }),
   updateHiredTraits: async (traits) => {
     const current = get().hiredPersona
-    const profile = current && await api.updatePersonaTraits(current.id, traits)
+    const generation = get().profile?.generation
+    const profile = current && generation && await api.updatePersonaTraits(current.id, traits, generation)
     if (!current || !profile) {
       get().pushToast({message: '人格保存失败，请检查后端', variant: 'warn'})
       return false
     }
-    const updated: Persona = { ...current, traits }
+    if (get().hiredPersona?.id !== current.id || (get().profile?.version ?? 0) > profile.version) return false
+    const updated: Persona = { ...current, traits: profile.traits_vector }
     persistHired(updated, get().stage)
     set({ hiredPersona: updated, profile })
     return true
@@ -268,7 +270,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
     persistHired(persona, 'ready')
-    set({ hiredPersona: persona, profile:result.profile, toneMode: 'default' })
+    set({ hiredPersona: {...persona, traits:result.profile.traits_vector}, profile:result.profile, toneMode: 'default' })
     get().pushToast({
       message: `已切换为「${persona.name}」（${persona.mbti}）`,
       variant: 'success',
@@ -293,8 +295,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   hydrateBootstrap: async () => {
+    const before = get().profile
     const remote = await api.getBootstrapState()
-    if (!remote) return
+    if (!remote || before !== get().profile) return
     if (!remote.onboarded || !remote.staff_id) {
       if (get().stage === 'ready') {
         persistHired(null, 'intro')

@@ -85,7 +85,8 @@ class ChiefChatMixin:
 
     # --------------------------------------------------------------- replies
     def _chat_system_prompt(self, persona_id: str, hits: list[dict]) -> str:
-        persona = self.persona_engine.system_prompt(persona_id)
+        from .dashboard import identity
+        persona = self.persona_engine.system_prompt(persona_id) + identity(self, persona_id)
         try:
             memory_ctx = self.memory.build_context(hits or [])
         except Exception:  # noqa: BLE001
@@ -132,7 +133,7 @@ class ChiefChatMixin:
 
     # ------------------------------------------------------------------ chat
     def chat(self, message: str, session_id: str | None = None, force_channel: str | None = None,
-             personality=None, on_delta=None, image=None) -> dict:
+             personality=None, on_delta=None, image=None, workspace_staff=None) -> dict:
         text = str(message if message is not None else "").strip()
         if not text:
             raise ValueError("message 不能为空")
@@ -141,6 +142,10 @@ class ChiefChatMixin:
         session = self._resolve_session(session_id)
         trial = session["kind"] == "trial"
         persona_id = session["persona_id"] if trial else self.get_active_persona_id()
+        if not trial and workspace_staff in self.workspace_defaults:
+            persona_id = workspace_staff
+        if not trial and persona_id in self.workspace_defaults and personality is None:
+            personality = dict(self.realtime_adapter.profiles[persona_id])
         intent = self._classify_intent(text, force_channel=force_channel, trial=trial)
         if personality is not None:
             if self.persona_engine.engine_name != "vector":
@@ -155,6 +160,10 @@ class ChiefChatMixin:
             self._add_message(session["id"], "user", text, persona_id)
             task = self._create_task(session, persona_id, text, intent, personality)
             reply = _TASK_ACK.get(persona_id, "好，我去做，完成后向你汇报。")
+            if task["state"] == "FAILED":
+                reply = "任务未能启动：" + task["error"]
+            elif task["state"] == "AWAITING_APPROVAL":
+                reply = "任务需要外派，请在任务看板审核将要发送的内容。"
             self._add_message(session["id"], "assistant", reply, persona_id,
                               meta={"channel": "task", "task_id": task["id"]})
             detail = self.get_task(task["id"])
@@ -172,6 +181,9 @@ class ChiefChatMixin:
         if not trial:
             try:
                 hits = self.memory.retrieve(text, top_k=3, record_access=True)
+                if self.persona_engine.engine_name == "vector":
+                    from .dashboard import _safe_hit
+                    hits = [hit for hit in hits if _safe_hit(hit)]
             except Exception as exc:  # noqa: BLE001
                 memory_warning = f"长期记忆检索失败：{type(exc).__name__}: {exc}"
         try:

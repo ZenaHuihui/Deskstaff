@@ -442,7 +442,7 @@ class ChiefTaskMixin:
         )
         self._set_task_state(approval["task_id"], "GATE_DENIED", error=reason or "用户拒绝了外部委派", completed_at=stamp)
         task = self._task_row(approval["task_id"])
-        self._add_message(task["session_id"], "assistant", "好，这次不外发。我只在本地继续处理，或者等你改完再说。",
+        self._add_message(task["session_id"], "assistant", "已拒绝外派，任务已停止。",
                           task["persona_id"], meta={"channel": "task_report", "task_id": task["id"], "denied": True})
         self._emit("approval.rejected", {"approval_id": approval_id, "task_id": approval["task_id"]}, task_id=approval["task_id"])
         return self.get_task(approval["task_id"])

@@ -219,6 +219,21 @@ class ChiefApiTests(unittest.TestCase):
         code, main = self.h.request("GET", "/api/chief/sessions/main")
         self.assertTrue(any(m["meta"].get("channel") == "task_report" and m["meta"].get("task_id") == task_id for m in main["messages"]))
 
+    def test_workspace_approval_is_bound_to_task(self):
+        request = self.h.request
+        msg = "帮我把这三家竞品最近的公开发布查一下，整理成对比表，下午开会要用。"
+        task = request("POST", "/api/chief/chat", {"message": msg})[1]["task"]
+        url = "/api/chief/dashboard/managed/" + task["id"]
+        code, detail = request("GET", url)
+        self.assertEqual(code, 200, detail)
+        self.assertEqual(detail["state"], "AWAITING_APPROVAL")
+        self.assertEqual(detail["approval"]["payload"]["query"], msg)
+        self.assertEqual(request("POST", url, dict(action="reject", approval_id="wrong"))[0], 400)
+        action = dict(action="reject", approval_id=detail["approval"]["id"])
+        self.assertEqual(request("POST", url, action)[1]["state"], "GATE_DENIED")
+        self.assertEqual(request("POST", url, action)[0], 400)
+        self.assertEqual(self.h.chief.get_task(task["id"])["jobs"], [])
+
     def test_research_task_approval_reject_approve_and_grant_reuse(self):
         message = "帮我把这三家竞品最近的公开发布查一下，整理成对比表，下午开会要用。"
         # 1) first task waits for approval, shows minimal payload, no job dispatched yet

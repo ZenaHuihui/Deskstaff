@@ -43,8 +43,9 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
   lastTotalMs: 0,
 
   hydrate: async (persona) => {
+    const before = get().messages
     const remote = await api.getLatestSession()
-    if (get().streaming) return
+    if (get().streaming || get().messages !== before || useAppStore.getState().hiredPersona?.id !== persona.id) return
     if (remote?.messages && remote.messages.length > 0) {
       set({ messages: remote.messages })
       return
@@ -144,6 +145,15 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const app = useAppStore.getState()
     const pet = usePetStore.getState()
     if (!text || !app.hiredPersona) return
+    if (!app.profile) {
+      await app.hydrateBootstrap()
+      const latest = useAppStore.getState()
+      if (!latest.profile || latest.hiredPersona?.id !== app.hiredPersona.id) {
+        app.pushToast({message:'工作台角色未同步，请刷新后重试',variant:'warn'})
+        return
+      }
+      return get().sendUserMessage(text,opts)
+    }
     const capture = usePerceptionStore.getState()
     if (capture.mic.active) {
       if (opts?.forceTool || !perceptionManager.supplement(text, opts?.source === 'screen')) {
@@ -192,14 +202,14 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       pet.showBubble({text:result.reply.slice(0,64),source:hits?'memory':'local'})
       if (result.task) {
         useTasksStore.getState().hydrate()
-        app.pushToast({message:'已立项，请在任务看板查看进度'})
-      } else if (/^(请)?(帮我)?记住/.test(text)) {
-        try {
-          const summary = await api.consolidate()
-          if (summary.error) throw new Error()
-          await useMemoryStore.getState().hydrate()
-          app.pushToast({message:'记忆整理完成 · 新增 ' + summary.create + ' 条，更新 ' + summary.update + ' 条'})
-        } catch { app.pushToast({message:'本轮记忆整理失败，请在记忆页重试', variant:'warn'}) }
+        const failed = result.task.state === 'FAILED'
+        app.pushToast({message: failed ? '立项失败，原因见任务看板' :
+          result.task.state === 'AWAITING_APPROVAL' ? '请在任务看板审批外派' : '已立项，请在任务看板查看进度',
+          variant:failed ? 'warn' : 'success'})
+      } else if (result.remembered) {
+        void useMemoryStore.getState().hydrate()
+        const messages = {created:'已写入长期记忆',exists:'记录已存在，可在记忆页核对',skipped:'本次未写入长期记忆'}
+        app.pushToast({message:messages[result.remembered]})
       }
     } catch (err) {
       if (current !== controller || controller.signal.aborted) return

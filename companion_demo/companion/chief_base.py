@@ -318,12 +318,20 @@ class ChiefBase:
         self.persona_registry = PersonaRegistry(custom_dir=persona_dir)
         self.realtime_adapter, self.offline_adapter = build_chief_adapters(config)
         profiles = getattr(self.realtime_adapter, "profiles", None)
+        self.workspace_defaults = {}
+        if profiles:
+            from .dashboard import vector
+            self.workspace_defaults = self.persona_registry.register_workspace()
+            profiles.update({pid: vector(v) for pid, v in self.workspace_defaults.items()})
         self.persona_engine = build_persona_engine(
             "vector" if profiles else "prompt", profiles=profiles, registry=self.persona_registry)
         self._task_cancels: dict[str, threading.Event] = {}
         self._seed_warning = ""
         self._seed_chief_memories()
         self._ensure_main_session()
+        if self.workspace_defaults:
+            from .dashboard import restore_workspace
+            restore_workspace(self)
 
     # ------------------------------------------------------------------- meta
     def _meta_get(self, key: str, default: str = "") -> str:

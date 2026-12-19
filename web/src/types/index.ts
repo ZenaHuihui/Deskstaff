@@ -142,6 +142,7 @@ export interface TaskItem {
   dueLabel?: string
   priority: 'high' | 'normal' | 'low'
   managed?: boolean
+  state?: string
   planner?: string
   artifactPath?: string
   updatedAt: string

@@ -87,10 +87,11 @@ export const api = {
   async updatePersonaTraits(
     personaId: string,
     traits: Persona['traits'],
+    generation?: string,
   ): Promise<AdaptiveProfile | null> {
     const res = await request<{ profile: AdaptiveProfile }>(
       `/api/personas/${encodeURIComponent(personaId)}/traits`,
-      { method: 'PATCH', body: JSON.stringify({ traits_vector: traits }) },
+      { method: 'PATCH', body: JSON.stringify({ traits_vector: traits, generation }) },
     )
     return res?.profile ?? null
   },
@@ -118,6 +119,15 @@ export const api = {
     }, 22000)
   },
 
+  async managedTask(id: string, action?: Record<string, string>) {
+    return request<{
+      id: string; state: string; result: string; error: string
+      steps: {title: string; state: string; inference?: {injection_steps: number}}[]
+      approval?: {id: string; agent: string; payload: {query: string}}
+      job?: {id: string; question: string}
+    }>('/api/managed/' + encodeURIComponent(id), action ? {method:'POST', body: JSON.stringify(action)} : {})
+  },
+
   async getTasks(status?: TaskStatus): Promise<TaskItem[] | null> {
     const q = status ? `?status=${encodeURIComponent(status)}` : ''
     const data = await request<{ items?: TaskItem[] }>(`/api/tasks${q}`)
@@ -135,7 +145,7 @@ export const api = {
   async patchTask(
     id: string,
     patch: Partial<TaskItem>,
-  ): Promise<{ reached: boolean; ok: boolean; reason?: string }> {
+  ): Promise<{ reached: boolean; ok: boolean; reason?: string; profile?: AdaptiveProfile }> {
     try {
       const resp = await fetch(`${API_BASE}/tasks/${encodeURIComponent(id)}`, {
         method: 'PATCH',
@@ -145,11 +155,11 @@ export const api = {
       if (resp.status === 404 || resp.status >= 500) {
         return { reached: false, ok: false }
       }
-      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; reason?: string; error?: string }
+      const data = (await resp.json().catch(() => ({}))) as { ok?: boolean; reason?: string; error?: string; profile?: AdaptiveProfile }
       return {
         reached: true,
         ok: resp.ok && data.ok !== false,
-        reason: data.reason || data.error,
+        reason: data.reason || data.error, profile: data.profile,
       }
     } catch {
       return { reached: false, ok: false }
@@ -290,7 +300,7 @@ export const api = {
   async sendInterviewMessage(persona: Persona, question: string, _key?: keyof Persona['interviewAnswers']) {
     const res = await fetch(root + 'api/chief/dashboard/interview', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({traits_vector: persona.traits, message: question}),
+      body: JSON.stringify({staff_id:persona.id, traits_vector: persona.traits, message: question}),
     })
     const data = await res.json()
     if (!res.ok || !data.reply) throw new Error(data.error?.message || '面试服务暂时不可用')

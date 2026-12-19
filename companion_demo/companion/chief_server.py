@@ -85,7 +85,7 @@ def _chat_stream(handler, chief, interaction=None, **kwargs):
 
     try:
         result = chief.chat(**kwargs, on_delta=lambda text: emit("delta", text=text))
-        if result.get("session_id") == "main":
+        if result.get("session_id") == "main" and (result.get("task") or {}).get("state") != "FAILED":
             result.update(dashboard.record_chat(chief, interaction, kwargs["message"]))
         emit("done", **result)
     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
@@ -473,11 +473,12 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
                            force_channel=data.get("force_channel"), personality=data.get("personality"))
             if "image" in data:
                 options["image"] = data["image"]
+            dashboard.resolve_chat(chief, data.get("interaction"), options)
             if path.endswith("/stream"):
                 _chat_stream(handler, chief, interaction=data.get("interaction"), **options)
             else:
                 result = chief.chat(**options)
-                if result.get("session_id") == "main":
+                if result.get("session_id") == "main" and (result.get("task") or {}).get("state") != "FAILED":
                     result.update(dashboard.record_chat(chief, data.get("interaction"), message))
                 handler._send_json(200, result)
             return True

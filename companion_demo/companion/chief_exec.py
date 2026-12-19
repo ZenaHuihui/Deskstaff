@@ -327,6 +327,9 @@ class ChiefExecMixin:
         hits: list[dict] = []
         try:
             hits = self.memory.retrieve(task["objective"], top_k=3, record_access=False)
+            if self.persona_engine.engine_name == "vector":
+                from .dashboard import _safe_hit
+                hits = [hit for hit in hits if _safe_hit(hit)]
         except Exception:  # noqa: BLE001
             hits = []
         artifacts = [a for a in self.list_artifacts(task_id=task["id"], limit=20) if a.get("source") == "external"]
@@ -384,7 +387,11 @@ class ChiefExecMixin:
             text = self._stream_text(self.realtime_adapter, messages, context)
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(f"本地成稿模型调用失败：{exc}") from exc
-        self._update_step(step["id"], output_json=json.dumps({"text": text[:6000]}, ensure_ascii=False))
+        output = {"text": text[:6000]}
+        if context.get("inference"):
+            output["inference"] = {k: context["inference"].get(k)
+                                   for k in ("personality", "steering", "injection_steps")}
+        self._update_step(step["id"], output_json=json.dumps(output, ensure_ascii=False))
         self._set_task_state(task["id"], "RUNNING", result_text=text)
 
     def _execute_commit(self, task: dict, step: dict) -> None:

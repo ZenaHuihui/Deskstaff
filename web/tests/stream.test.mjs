@@ -1,7 +1,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {decodeIma, encodeIma} from '../src/lib/ima.ts'
-import {streamChat, toPersonality} from '../src/lib/stream.ts'
+import {readFileSync} from 'node:fs'
+import {PERSONA_RESUMES} from '../src/data/resumes.ts'
+import {matchesProfile, streamChat, toPersonality} from '../src/lib/stream.ts'
 
 const traits = {openness:80, conscientiousness:85, extraversion:35, agreeableness:95, emotionalStability:90}
 
@@ -115,4 +117,19 @@ test('public speech packets are independent 4-bit IMA blocks with one quarter th
     assert.equal(packed.length, 8000)
     assert.deepEqual([...packed], [...encodeIma(new Int16Array(16000).fill(2100))])
   }
+})
+
+test('the workspace registry matches every selectable role and all five defaults', () => {
+  const cards = JSON.parse(readFileSync(new URL('../../companion_demo/personas/workspace.json', import.meta.url),'utf8'))
+  const fields = ({id, name, traits}) => ({id, name, traits})
+  assert.deepEqual(cards.map(fields), PERSONA_RESUMES.map(fields))
+})
+
+test('a model acknowledgement must match all five numeric values', () => {
+  const vector = toPersonality(traits)
+  const signature = JSON.stringify(vector)
+  assert.ok(matchesProfile(signature, Object.fromEntries(Object.entries(vector).reverse())))
+  assert.ok(!matchesProfile(signature, {...vector, openness: .99}))
+  assert.ok(!matchesProfile(signature, {...vector, extraversion: '0.35'}))
+  assert.ok(!matchesProfile(signature, undefined))
 })

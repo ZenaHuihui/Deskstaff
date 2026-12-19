@@ -327,7 +327,7 @@ export function ConversationPage() {
               )
             })}
           </div>
-          <span className="hidden text-[11px] text-text-3 sm:inline">{micActive ? '通话中 · Esc 挂断' : inference || 'Esc 随时中断'}</span>
+          <span className="hidden text-[11px] text-text-3 sm:inline">{micActive ? (inference || '通话中 · Esc 挂断') : inference || 'Esc 随时中断'}</span>
         </div>
       </div>
     </div>

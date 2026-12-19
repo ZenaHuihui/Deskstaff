@@ -362,6 +362,20 @@ class PersonaRegistry:
         if DEFAULT_PERSONA_ID not in self._builtin:
             raise RuntimeError("缺少内置默认人格 linyan")
 
+    def register_workspace(self):
+        """N1X workbench roles share the same tool limits as the base assistant."""
+        items = json.loads((self.builtin_dir / "workspace.json").read_text(encoding="utf-8"))
+        for item in items:
+            pid = item["id"]
+            self._builtin[pid] = PersonaCard(
+                id=pid, name=item["name"], mbti=item["mbti"], archetype=item["archetype"],
+                tagline=item["tagline"], traits=[item["archetype"]], strengths=item["specialties"],
+                shortcomings=["外部操作受工作台授权限制"], style_samples=[item["tagline"]],
+                tone="五维向量", capability_tags=item["specialties"],
+                tool_allowlist=list(self._builtin[DEFAULT_PERSONA_ID].tool_allowlist),
+                persona_vector_id=pid, source="workspace")
+        return {item["id"]: item["traits"] for item in items}
+
     def _scan_custom(self) -> dict[str, PersonaCard]:
         custom: dict[str, PersonaCard] = {}
         self.invalid_custom = []

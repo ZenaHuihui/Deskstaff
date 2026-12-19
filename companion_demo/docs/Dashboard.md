@@ -19,7 +19,7 @@
 | `WS /ws/perception` | 转发至 `ws://127.0.0.1:8765/ws`，浏览器连接需与工作台同源 |
 | `/api/permissions/*` | 可选桌面权限桥，单独监听 8000 |
 
-下表为工作台数据接口，所有路径统一加前缀 `/api/chief/dashboard`。当前为单人数据库。录用与重新选择只变更工作台设置，保留主会话、记忆和任务。
+下表为工作台数据接口，所有路径统一加前缀 `/api/chief/dashboard`。当前为单人数据库。录用同步 N1X 活跃角色，解聘后回到默认卡片。保留主会话、记忆和任务。
 
 | 方法与相对路径 | 请求与结果 |
 |---|---|
@@ -34,12 +34,16 @@
 | `GET /tasks` · `POST /tasks` | 合并展示人工卡片与后端任务。新增人工卡片传 `title`、`status`、`step` |
 | `PATCH /tasks/{id}` · `DELETE /tasks/{id}` | 仅适用人工卡片。草稿可启动，进行中可阻塞和恢复，任意状态可完成。移入 blocked 要传 `blockedReason` |
 | `GET /privacy/audit` · `GET /privacy/audit/{id}/diff` | 返回已有的审计摘要，数据库不保存可逆原文映射 |
+| `GET /managed/{id}` | 主会话模型任务的状态、成稿、步骤及推理回执、待审批外发内容或待补充信息 |
+| `POST /managed/{id}` | 传 `action`。approve 和 reject 带 `approval_id`，respond 带 `job_id` 和 `answer`，cancel 取消任务。禁止外派时不可同意 |
 | `GET /policy` · `PATCH /policy` | `network_policy` 为 ask、allow 或 deny。仅影响外部代理委派，allow 仍需有效授权 |
 | `GET /metrics/today` | 当日新增记忆数量 |
 
 ### 人格和会话
 
-保存时发送如下 JSON。前端每次发起推理时将评分除以 100，并将 `emotionalStability` 改为 `emotional_stability`。直接调用聊天 API 的客户端也应随请求发送归一化后的 `personality`。省略时使用 Chief 当前默认卡片。工作台的候选人和 Chief 内置卡片是两套名录。
+保存时发送如下 JSON。前端每次发起推理时将评分除以 100，并将 `emotionalStability` 改为 `emotional_stability`。直接调用聊天 API 的客户端也应随请求发送归一化后的 `personality`。省略时使用 Chief 当前默认卡片。N1X 从 `personas/workspace.json` 注册工作台的 12 名候选人。角色名和用户称呼作为身份信息提供，五维数值通过模型向量生效。工作台保存滑杆应同时传当前 `generation`。主会话携带 `interaction: {generation, event_id}` 时，后端使用当前已保存向量，版本失效返回 400。任务在派发时保留向量快照。
+
+文字明确要求“记住”时，响应的 `remembered` 为 `created`、`exists` 或 `skipped`，写入失败见 `memory_warning`。通话中收到 `personality_updated` 仅表示同步，核对五维值和修订号后，在同版 `ack.revision_steps > 0` 时才显示已注入。
 
 ```json
 {"traits_vector":{"openness":80,"conscientiousness":85,"extraversion":35,"agreeableness":95,"emotionalStability":90}}

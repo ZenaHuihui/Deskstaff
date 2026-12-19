@@ -68,9 +68,24 @@ export default function App() {
     }
 
     const events = new EventSource(import.meta.env.BASE_URL + 'api/chief/stream')
+    let opened = false
+    events.onopen = () => {
+      if (opened) {
+        void useAppStore.getState().hydrateBootstrap()
+        void useTasksStore.getState().hydrate()
+        void useMemoryStore.getState().hydrate()
+      }
+      opened = true
+    }
     events.onmessage = ({data}) => {
       const evt = JSON.parse(data)
-      if (evt.type?.startsWith('task.')) useTasksStore.getState().hydrate()
+      if (evt.type === 'dashboard.profile') {
+        const app = useAppStore.getState()
+        if (app.hiredPersona?.id === evt.data?.staff_id) app.acceptProfile(evt.data)
+        else void app.hydrateBootstrap()
+      }
+      if (evt.type === 'dashboard.reset') void useAppStore.getState().hydrateBootstrap()
+      if (/^(task|approval|job)\./.test(evt.type)) useTasksStore.getState().hydrate()
       if (evt.type === 'memory.consolidated') useMemoryStore.getState().hydrate()
       if (['task.completed', 'task.failed', 'approval.created', 'task.canceled'].includes(evt.type)) {
         usePrivacyStore.getState().hydrate()

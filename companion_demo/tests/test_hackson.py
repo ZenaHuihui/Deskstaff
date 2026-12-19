@@ -165,6 +165,46 @@ class HacksonTests(unittest.TestCase):
             list(self.app.chief.realtime_adapter.stream([], {}, event))
         self.connect.assert_not_called()
 
+    def test_dashboard_role_vector_memory_and_stale_browser(self):
+        request = self.app.request
+        base = "/api/chief/dashboard"
+        route = base + "/personas/sec_su_humor"
+        traits = dict(openness=80, conscientiousness=85, extraversion=35,
+                      agreeableness=95, emotionalStability=90)
+        profile = request("POST", route + "/hire", dict(
+            traits_vector=traits, preferences={"callName": "小李"}))[1]["profile"]
+        self.assertEqual(self.app.chief.get_active_persona_id(), "sec_su_humor")
+        interaction = dict(generation=profile["generation"], event_id="msg1")
+        msg = dict(message="记住我养了一只叫蓝莓的猫", personality=dict.fromkeys(AXES, .01),
+                   interaction=interaction, force_channel="chat")
+        with patch.object(self.app.legacy.embedding, "embed_batch", return_value=[[1.] + [0.] * 1023]):
+            code, result = request("POST", "/api/chief/chat", msg)
+            self.assertEqual(code, 200, result)
+            self.assertEqual(result["persona_id"], "sec_su_humor")
+            self.assertEqual(result["inference"]["personality"]["extraversion"], .35)
+            self.assertEqual(result["remembered"], "created")
+            recall = request("POST", base + "/interaction", dict(generation=profile["generation"],
+                             event_id="msg2", kind="supplement", text="我的猫叫什么？"))[1]
+            self.assertIn("蓝莓", str(recall["hits"]))
+        traits["extraversion"] = 75
+        update = dict(traits_vector=traits, generation=profile["generation"])
+        self.assertEqual(request("PATCH", route + "/traits", update)[0], 200)
+        self.assertEqual(request("PATCH", route + "/traits", update)[0], 400)
+        self.assertEqual(request("POST", "/api/chief/chat/stream", msg)[0], 400)
+
+    def test_completed_task_retries_do_not_count_twice(self):
+        request = self.app.request
+        base = "/api/chief/dashboard"
+        traits = dict(openness=80, conscientiousness=85, extraversion=35,
+                      agreeableness=95, emotionalStability=90)
+        request("POST", base + "/personas/sec_su_humor/hire", dict(
+            traits_vector=traits, preferences={"callName": "小李"}))
+        for target in (85, 86):
+            item = request("POST", base + "/tasks", dict(title="检查", status="active"))[1]["item"]
+            for _ in range(2):
+                profile = request("PATCH", base + "/tasks/" + item["id"], dict(status="done"))[1]["profile"]
+                self.assertEqual(profile["traits_vector"]["conscientiousness"], target)
+
     def test_dashboard_hire_save_and_reset(self):
         base = "/api/chief/dashboard"
         traits = dict(openness=80, conscientiousness=85, extraversion=35,

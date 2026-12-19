@@ -34,11 +34,101 @@ def _write(chief, key, value):
     return {"ok": True}
 
 
+def restore_workspace(chief):
+    with chief.lock:
+        state = _profile(chief)
+        if state.get("onboarded") and state.get("staff_id") in chief.workspace_defaults:
+            _sync_role(chief, state)
+            if not chief._meta_get("dashboard.policy"):
+                _write(chief, "policy", "ask")
+
+
+def _sync_role(chief, state):
+    staff = state.get("staff_id")
+    if staff in chief.workspace_defaults and state.get("onboarded"):
+        chief.realtime_adapter.profiles[staff] = vector(state["traits_vector"])
+        if chief.get_active_persona_id() != staff:
+            chief.set_active_persona(staff)
+
+
+def save_profile(chief, state):
+    old = _read(chief, "state", {})
+    _write(chief, "state", state)
+    if old.get("version") != state.get("version"):
+        _sync_role(chief, state)
+        chief._emit("dashboard.profile", snapshot(state))
+
+
+def resolve_chat(chief, event, options):
+    """Guard against a stale browser sending an earlier hire's vector."""
+    if event is None or options.get("session_id") not in (None, "main"):
+        return
+    if not isinstance(event, dict) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", str(event.get("event_id") or "")):
+        raise ValueError("互动事件无效")
+    with chief.lock:
+        state = _current(chief, event)
+        _sync_role(chief, state)
+        options["personality"] = vector(state["traits_vector"])
+        options["workspace_staff"] = state["staff_id"]
+
+
+def identity(chief, persona_id):
+    if persona_id not in chief.workspace_defaults:
+        return ""
+    role = chief.persona_registry.get(persona_id)
+    name = (_read(chief, "state", {}).get("preferences") or {}).get("callName")
+    text = f"当前助理姓名为{role.name}。"
+    if isinstance(name, str) and name != "你" and re.fullmatch(r"[A-Za-z0-9_·\u4e00-\u9fff ]{1,24}", name):
+        text += f"用户希望被称为{name}。"
+    return text
+
+
 def _memory(m):
     return dict(id=str(m["id"]), layer="persona" if m["type"] == "procedural" else m["type"],
                 content=m["content"], source=m["source"], confidence=m["confidence"],
                 lastHit=m.get("last_accessed_at") or "尚未命中", updatedAt=m["updated_at"],
                 muted=m["status"] != "active", cosine=m.get("cosine"))
+
+
+def _managed_task(chief, method, task_id, body):
+    with chief.lock:
+        task = chief.get_task(task_id)
+        if task["session_id"] != "main":
+            raise KeyError("任务不属于主会话")
+        if method == "POST":
+            action = body.get("action")
+            if action in ("approve", "reject"):
+                approval = next((a for a in task["approvals"] if a["id"] == body.get("approval_id")
+                                 and a["state"] == "pending"), None)
+                if task["state"] != "AWAITING_APPROVAL" or not approval:
+                    raise ValueError("审批已过期或不属于此任务")
+                if action == "approve":
+                    if _read(chief, "policy", "ask") == "deny":
+                        raise ValueError("工作台已禁止外派")
+                    chief.approve_approval(approval["id"])
+                else:
+                    chief.reject_approval(approval["id"])
+            elif action == "cancel":
+                chief.cancel_task(task_id)
+            elif action == "respond":
+                job = next((j for j in task["jobs"] if j["state"] == "NEEDS_INPUT"
+                            and j["id"] == body.get("job_id")), None)
+                if task["state"] != "WAITING_USER" or not job:
+                    raise ValueError("没有待补充的内容")
+                chief.respond_job(job["id"], body.get("answer", ""))
+            else:
+                raise ValueError("不支持的任务操作")
+            task = chief.get_task(task_id)
+        elif method != "GET":
+            raise ValueError("不支持的任务操作")
+    approval = next((a for a in task["approvals"] if a["state"] == "pending"), None)
+    job = next((j for j in task["jobs"] if j["state"] == "NEEDS_INPUT"), None)
+    return dict(id=task_id, state=task["state"], result=task["result_text"], error=task["error"],
+                steps=[dict(title=s["title"], state=s["state"], inference=s["output"].get("inference"))
+                       for s in task["steps"]],
+                approval=dict(id=approval["id"], agent=approval["agent_name"],
+                              payload=approval["payload_preview"].get("payload")) if approval else None,
+                job=dict(id=job["id"], question=job["progress_message"]) if job else None)
 
 
 def _board(chief, method, path, body, query):
@@ -49,7 +139,9 @@ def _board(chief, method, path, body, query):
                 state = task["state"]
                 stage = ("done" if state == "COMPLETED" else "active" if state in
                          {"RUNNING", "PLANNING", "QUEUED", "VERIFYING", "WAITING_EXTERNAL", "ACCEPTED"} else "blocked")
-                items.append(dict(id=task["id"], title=task["title"], status=stage, priority="normal",
+                reason = {"AWAITING_APPROVAL": "等待审核外派内容", "WAITING_USER": "等待补充信息",
+                          "CANCELED": "任务已取消", "GATE_DENIED": "已拒绝外派"}.get(state)
+                items.append(dict(blockedReason=task.get("error") or reason, state=state, id=task["id"], title=task["title"], status=stage, priority="normal",
                                   step=(task.get("result_preview") or task.get("error") or state)[:200],
                                   updatedAt=task["updated_at"], managed=True, planner=task["planner_source"]))
             status = query.get("status", [""])[0]
@@ -77,10 +169,15 @@ def _board(chief, method, path, body, query):
             reason = str(body.get("blockedReason") or "").strip()
             if new == "blocked" and not reason:
                 raise ValueError("请填写阻塞原因")
+            if new == "done" and item["status"] != "done":
+                state = _profile(chief)
+                if state.get("onboarded") and state.get("learning"):
+                    observe(state, "done_" + item["id"], "complete", "")
+                    save_profile(chief, state)
             item.update(status=new, blockedReason=reason if new == "blocked" else "")
         item["updatedAt"] = datetime.now().isoformat(timespec="seconds")
         _write(chief, "board", items)
-        return {"ok": True, "item": item}
+        return {"ok": True, "item": item, "profile": snapshot(_profile(chief))}
 
 
 def _profile(chief):
@@ -98,7 +195,7 @@ def _current(chief, body):
     return state
 
 
-def _write_fact(chief, fact):
+def _write_fact(chief, fact, source="实时通话"):
     key = chief.store._make_key("semantic", fact)
     with chief.store.lock:
         exists = chief.store.conn.execute(
@@ -107,7 +204,7 @@ def _write_fact(chief, fact):
     if exists:
         return None
     item = chief.store.create_memory(dict(type="semantic", content=fact, key=key),
-                                     session_id="main", source="实时通话", reason="用户陈述的长期偏好或事实")
+                                     session_id="main", source=source, reason="用户陈述的长期偏好或事实")
     chief._emit("memory.consolidated", {"applied_count": 1})
     return str(item["id"])
 
@@ -181,7 +278,7 @@ def interact(chief, body):
         state = _current(chief, body)
         if not observe(state, event_id, kind, text):
             return {"ok": True, "profile": snapshot(state)}
-        _write(chief, "state", state)
+        save_profile(chief, state)
     out = {"ok": True, "profile": snapshot(state), "hits": []}
     if not text or kind not in ("voice", "supplement") or SENSITIVE.search(text):
         return out
@@ -205,7 +302,17 @@ def record_chat(chief, event, message):
     if not isinstance(event, dict):
         return {}
     try:
-        return {"profile": interact(chief, {**event, "kind": "chat", "text": message})["profile"]}
+        result = {"profile": interact(chief, {**event, "kind": "chat", "text": message})["profile"]}
+        if re.match(r"^(?:请你?|帮我|请帮我)?记住", message.strip()):
+            fact = extract_fact(message)
+            if fact:
+                try:
+                    result["remembered"] = "created" if _write_fact(chief, fact, "文字会话") else "exists"
+                except Exception:
+                    result["memory_warning"] = "本次记忆写入失败"
+            else:
+                result["remembered"] = "skipped"
+        return result
     except ValueError:
         return {}
 
@@ -229,10 +336,17 @@ def handle(chief, method, path, query, body):
             state["generation"] = uuid.uuid4().hex
             state["version"] += 1
             state["counters"] = {}
-            _write(chief, "state", state)
+            save_profile(chief, state)
             return {"ok": True, "profile": snapshot(state)}
     if method == "POST" and path == "/state/reset":
-        return _write(chief, "state", {"onboarded": False})
+        with chief.lock:
+            if chief.get_active_persona_id() in chief.workspace_defaults:
+                chief.set_active_persona(chief.realtime_adapter.default_id)
+            previous = _profile(chief)
+            _write(chief, "state", {"onboarded": False, "learning":previous.get("learning", True),
+                                     "call_memory": previous.get("call_memory", True)})
+            chief._emit("dashboard.reset", {})
+            return {"ok": True}
     if method == "PATCH" and path == "/preferences":
         with chief.lock:
             state = _read(chief, "state", {})
@@ -250,18 +364,22 @@ def handle(chief, method, path, query, body):
                 if body.get("preferences") is not None and not isinstance(body["preferences"], dict):
                     raise ValueError("请提供有效偏好设置")
                 previous = _read(chief, "state", {})
+                if not chief._meta_get("dashboard.policy"):
+                    _write(chief, "policy", "ask")
                 state = dict(staff_id=staff, onboarded=bool(body.get("preferences")),
                              learning=previous.get("learning", True), call_memory=previous.get("call_memory", True),
                              preferences=body.get("preferences"), name=str(body.get("name", ""))[:40],
                              brief=body.get("hiring_brief"))
             elif action == "traits" and method == "PATCH":
                 state = _read(chief, "state", {})
-                if staff != state.get("staff_id"):
+                if staff != state.get("staff_id") or body.get("generation", state.get("generation")) != state.get("generation"):
                     raise ValueError("当前角色已变更，请刷新")
             else:
                 raise ValueError("不支持的人格操作")
+            if staff in chief.workspace_defaults:
+                state["name"] = chief.persona_registry.get(staff).name
             initialize(state, traits)
-            _write(chief, "state", state)
+            save_profile(chief, state)
             return {"ok": True, "staff_id": staff, "profile": snapshot(state)}
     if path == "/interview" and method == "POST":
         question = str(body.get("message", "")).strip()
@@ -269,7 +387,9 @@ def handle(chief, method, path, query, body):
             raise ValueError("请填写面试问题，最多 1000 字")
         profile = vector(body.get("traits_vector"))
         ctx = {"chief_role": "chat", "personality": profile, "user_message": question}
-        messages = [{"role":"system","content":"你正在参加桌面助理面试。用两三句话回答面试官，不要编造已经完成的操作。"},
+        staff = body.get("staff_id")
+        intro = identity(chief, staff) if isinstance(staff, str) and staff in chief.workspace_defaults else ""
+        messages = [{"role":"system","content":intro + "你正在参加桌面助理面试。用两三句话回答面试官，不要编造已经完成的操作。"},
                     {"role":"user","content":question}]
         reply = chief._stream_text(chief.realtime_adapter, messages, ctx)
         return {"ok": True, "reply": reply, "inference": ctx.get("inference")}
@@ -316,6 +436,9 @@ def handle(chief, method, path, query, body):
             if not item:
                 raise KeyError("记忆不存在")
             return {"ok": True, "item": _memory(item)}
+    managed = re.fullmatch(r"/managed/([A-Za-z0-9_-]+)", path)
+    if managed:
+        return _managed_task(chief, method, managed[1], body)
     if path == "/tasks" or path.startswith("/tasks/"):
         return _board(chief, method, path, body, query)
     if path == "/policy":

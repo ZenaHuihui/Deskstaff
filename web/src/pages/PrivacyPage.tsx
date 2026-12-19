@@ -25,7 +25,7 @@ function highlightMaskedText(text: string) {
 
 const POLICIES: Array<{ value: NetworkPolicy; label: string; desc: string }> = [
   { value: 'allow', label: '允许外派', desc: '允许按后端授权与脱敏策略委派' },
-  { value: 'ask', label: '每次询问', desc: '在幕僚控制台审核外派请求' },
+  { value: 'ask', label: '每次询问', desc: '在任务看板逐次审核外派内容' },
   { value: 'deny', label: '禁止外派', desc: '禁止委派外部代理，保留 N1X 推理和记忆检索' },
 ]
 
