@@ -115,3 +115,53 @@ test('stopped and muted screen tracks cannot masquerade as current frames',()=>{
     assert.equal(composeVision({},null,video,true,false),undefined)
   }
 })
+
+import {ReplyWatch} from '../src/lib/replyWatch.ts'
+
+test('two listening receipts trigger exactly one retry, never a second one',()=>{
+  const watch=new ReplyWatch()
+  const id=watch.begin('v1')
+  watch.sent(id,500)
+  watch.ack(undefined,undefined,true,false)
+  watch.ack(id,'',true,false)
+  assert.equal(watch.poll(2300,'v1'),undefined)
+  watch.ack(undefined,'',true,false)
+  assert.equal(watch.poll(2300,'v1'),undefined)
+  watch.transcript(id,' 三加五等于几？ ')
+  assert.deepEqual(watch.poll(2400,'v1'),{id,failed:false,text:'三加五等于几？'})
+  watch.sent(id,2400)
+  watch.ack(id,'',true,false)
+  watch.ack(undefined,'',true,false)
+  assert.deepEqual(watch.poll(4200,'v1'),{failed:true})
+  assert.equal(watch.active,false)
+})
+
+test('real reply, fresh speech and a profile switch prevent stale replay',()=>{
+  const watch=new ReplyWatch()
+  const id=watch.begin('v1','第一个问题')
+  watch.sent(id,0)
+  watch.ack(id,'',true,false)
+  watch.ack(undefined,'收到',false,false)
+  assert.equal(watch.active,false)
+  const second=watch.begin('v1')
+  watch.cancel()
+  const third=watch.begin('v1','第三个问题')
+  watch.transcript(second,'上个问题')
+  watch.sent(third,500)
+  watch.ack(third,'',false,true)
+  assert.equal(watch.poll(2000,'v2'),undefined)
+  assert.equal(watch.active,false)
+})
+
+test('empty turn end is recoverable, missing transcript never fabricates a question',()=>{
+  const watch=new ReplyWatch()
+  const id=watch.begin(undefined,'帮我看屏幕')
+  watch.sent(id,100)
+  watch.ack(id,'',false,true)
+  assert.equal(watch.poll(400,undefined).text,'帮我看屏幕')
+  const next=watch.begin('v1')
+  watch.sent(next,0)
+  watch.ack(next,'',false,true)
+  assert.equal(watch.poll(500,'v1'),undefined)
+  assert.deepEqual(watch.poll(6100,'v1'),{failed:true})
+})

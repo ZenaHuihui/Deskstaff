@@ -2,6 +2,7 @@
 // is local work and must not consume a slot in the model's receive window.
 export type VisionSource = 'camera' | 'screen' | 'both'
 export interface Block {
+  replyId?: number
   speech: boolean
   final: boolean
   ready: boolean
@@ -16,6 +17,7 @@ export interface Block {
   screenshot?: string
 }
 export interface Receipt {
+  replyId?: number
   source?: VisionSource
   bytes: number
   sent: number

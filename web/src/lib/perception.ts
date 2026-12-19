@@ -1,3 +1,4 @@
+import { ReplyWatch } from './replyWatch'
 import { LiveUplink, type Block, type VisionSource } from './liveUplink'
 import { composeVision, visualTurn, wantsScreen, type Picture } from './liveVision'
 import { idle } from './idle'
@@ -34,6 +35,7 @@ class PerceptionManager {
   private ws: WebSocket | null = null
   private utterance = new Utterance()
   private captureGeneration = ''
+  private reply = new ReplyWatch()
   private uplink = new LiveUplink()
   private pump = 0
   private voiced = false
@@ -122,7 +124,7 @@ class PerceptionManager {
       if (e.event !== 'ack') return
       const receipt = this.uplink.ack(performance.now())
       if (receipt?.source) this.confirmPicture(receipt.source,receipt.bytes)
-      this.drain(socket)
+      this.reply.ack(receipt?.replyId, e.text, e.listen, e.end)
       if (!this.awaitingProfiles.length && e.revision === this.styleRevision && e.revision_steps > 0) {
         useSessionStore.setState({lastInference:'向量 v' + e.revision + ' · 已注入 ' + e.revision_steps + ' 次'})
       }
@@ -150,10 +152,11 @@ class PerceptionManager {
         this.playAt += audio.duration
       }
       if (e.end) {
-        this.waitingForInput = true
+        this.waitingForInput = !this.reply.active
         this.spokenId = ''
         pet.setState('listening')
       }
+      this.drain(socket)
     }
   }
 
@@ -169,7 +172,7 @@ class PerceptionManager {
   }
 
   canInitiate() {
-    return !!this.ws && this.ws.readyState===WebSocket.OPEN && !this.boundary.speaking &&
+    return !this.reply.active && !!this.ws && this.ws.readyState===WebSocket.OPEN && !this.boundary.speaking &&
       !this.voiced && !this.extra && !this.spokenId && this.uplink.queued===0 &&
       !!this.audioCtx && this.audioCtx.currentTime >= this.playAt
   }
@@ -194,6 +197,7 @@ class PerceptionManager {
       this.screenshotUrl = this.picture(true,false,true)?.url || ''
       if (!this.screenshotUrl) return false
     }
+    this.reply.cancel()
     this.extra = text
     return true
   }
@@ -240,6 +244,7 @@ class PerceptionManager {
       final:release || !!text, ready:!lookups.length,
       deadline:now + (this.uplink.constrained(now, socket.bufferedAmount) ? 400 : publicN1x ? 1350 : 1000),
     }
+    if ((phrase || text) && !audio.user_speaking) block.replyId = this.reply.begin(generation, text)
     // Freeze the screen the user was asking about before the optional ASR lookup.
     // Store only in the bounded outgoing queue. Do not transmit a stale shared track.
     if (release && phrase && this.screenStream && !block.screenshot) {
@@ -252,9 +257,12 @@ class PerceptionManager {
     // Run ASR and retrieval in parallel with the previous push. A late
     // result can still update memory, but never becomes a later turn's text.
     if (lookups.length) void Promise.all(lookups).then(result => {
-      if (socket !== this.ws || performance.now() > block.deadline) return
+      if (socket !== this.ws) return
+      const transcript = result.find(item=>item.transcript)?.transcript
+      if (block.replyId && transcript) this.reply.transcript(block.replyId, transcript)
+      if (performance.now() > block.deadline) return
       block.facts = [...new Set(result.flatMap(item=>item.facts))]
-      block.transcript = result.find(item=>item.transcript)?.transcript
+      block.transcript = transcript
     }).catch(()=>{}).finally(()=>{
       block.ready = true
       this.drain(socket)
@@ -273,6 +281,25 @@ class PerceptionManager {
       useAppStore.getState().pushToast({message,variant:'warn'})
       this.disableMic()
       return
+    }
+    if (this.reply.active && !this.uplink.inflight && !this.uplink.queued && !this.extra &&
+        !this.voiced && !this.boundary.speaking && !this.spokenId && socket.bufferedAmount < 12000 &&
+        this.audioCtx && this.audioCtx.currentTime >= this.playAt) {
+      const generation = useAppStore.getState().profile?.generation
+      const action = this.reply.poll(now,generation)
+      if (action?.failed) {
+        this.waitingForInput = true
+        const message = '本轮没有收到有效回答，请重说一次或重新开启语音'
+        useSessionStore.setState({lastInference:message})
+        useAppStore.getState().pushToast({message,variant:'warn'})
+      } else if (action) {
+        // Reuse the existing socket and vector. Never run memory or learning twice.
+        const silence = this.compressed ? {silence:true} : {pcm:btoa('\x00'.repeat(32000))}
+        this.uplink.add({speech:false,final:true,ready:true,deadline:0,replyId:action.id,generation,
+          text:action.text,audio:{op:'push',...silence,user_speaking:false,initiate:true}})
+        this.waitingForInput = false
+        useSessionStore.setState({lastInference:'没有收到回答，正在重试一次'})
+      }
     }
     const block = this.uplink.next(now,socket.bufferedAmount)
     if (!block) return
@@ -293,6 +320,8 @@ class PerceptionManager {
     const jpeg = picture?.url.split(',')[1]
     const audio = {...block.audio}
     if (visual?.missing) {
+      this.reply.cancel()
+      delete audio.initiate
       this.waitingForInput = true
       audio.user_speaking = true
       useAppStore.getState().pushToast({message:'没有收到共享屏幕，请检查共享窗口后重试',variant:'warn'})
@@ -307,7 +336,8 @@ class PerceptionManager {
       return
     }
     if (picture) this.lastImageAt = now
-    this.uplink.track({sent:now, source:picture?.source, bytes:jpeg?.length || 0})
+    if (block.replyId) this.reply.sent(block.replyId,now)
+    this.uplink.track({replyId:block.replyId,sent:now, source:picture?.source, bytes:jpeg?.length || 0})
     s.patchMic({chunksSent:s.mic.chunksSent+1,framesSent:s.mic.framesSent+1,
       bytesSent:s.mic.bytesSent+data.length,lastSentAt:formatTime()})
     if (visual === undefined && text !== block.text) useAppStore.getState().pushToast({message:'本轮已附带长期记忆'})
@@ -355,7 +385,10 @@ class PerceptionManager {
       const frame = this.samples.subarray(this.filled - 320, this.filled)
       this.boundary.observe(frame)
       this.voiced ||= this.boundary.speaking
-      if (this.boundary.speaking) idle.activity(Date.now(), true)
+      if (this.boundary.speaking) {
+        this.reply.cancel()
+        idle.activity(Date.now(), true)
+      }
       const profile = useAppStore.getState().profile
       if (this.captureGeneration !== (profile?.generation || '')) {
         this.utterance = new Utterance()
@@ -669,6 +702,7 @@ class PerceptionManager {
   }
 
   clearAudioBuffer() {
+    this.reply.cancel()
     this.uplink.discardWaiting()
     this.voiced = false
     this.extra = this.screenshotUrl = ''
@@ -715,6 +749,7 @@ class PerceptionManager {
     const socket = this.ws
     this.ws = null
     window.clearInterval(this.pump)
+    this.reply.cancel()
     this.uplink = new LiveUplink()
     this.waitingForInput = true
     this.lastImageAt = -Infinity
