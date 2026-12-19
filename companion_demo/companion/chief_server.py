@@ -473,6 +473,8 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
                            force_channel=data.get("force_channel"), personality=data.get("personality"))
             if "image" in data:
                 options["image"] = data["image"]
+            if "image_source" in data:
+                options["image_source"] = data["image_source"]
             dashboard.resolve_chat(chief, data.get("interaction"), options)
             if path.endswith("/stream"):
                 _chat_stream(handler, chief, interaction=data.get("interaction"), **options)

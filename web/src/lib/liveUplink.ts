@@ -11,6 +11,8 @@ export interface Block {
   generation?: string
   facts?: string[]
   transcript?: string
+  screenAtEnd?: string
+  screenTrack?: MediaStreamTrack
   screenshot?: string
 }
 export interface Receipt {

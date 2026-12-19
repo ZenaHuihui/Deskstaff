@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {LiveUplink} from '../src/lib/liveUplink.ts'
-import {composeVision} from '../src/lib/liveVision.ts'
+import {composeVision,visualTurn,wantsScreen} from '../src/lib/liveVision.ts'
 
 const block = (id, speech=false, final=false) => ({id, speech, final, ready:true, deadline:1200, audio:{}, text:''})
 test('long calls keep the model window bounded and replace queued silence before speech',()=>{
@@ -87,4 +87,31 @@ test('quiet hours cover midnight, equal limits disable and the end is exclusive'
   for(const clock of ['08:00','18:30']) assert(!quietTime(clock,'22:30','08:00'))
   assert(quietTime('12:20','12:00','14:00'))
   assert(!quietTime('12:20','12:00','12:00'))
+})
+
+test('screen questions prefer current screen evidence over a second camera or unrelated names',()=>{
+  const q='你看我屏幕，这个人是谁？'
+  assert.ok(wantsScreen(q))
+  assert.ok(wantsScreen('看一下屏幕上是谁'))
+  assert.ok(!wantsScreen('如何开启屏幕共享？'))
+  assert.ok(!wantsScreen('我的屏幕坏了怎么修？'))
+  assert.ok(!wantsScreen('你是谁'))
+  assert.deepEqual(visualTurn('',q,'screen'),{missing:false,text:''})
+  const input=visualTurn(q,'','screen').text
+  assert.match(input,/共享屏幕/)
+  assert.ok(input.includes(q))
+  assert.ok(!input.includes('小暖'))
+  assert.match(visualTurn('这个人是谁','', 'both').text,/上半是屏幕/)
+  for (const source of [undefined,'camera']) assert.ok(visualTurn(q,'',source).missing)
+  assert.equal(visualTurn('','', 'both'),undefined)
+  assert.equal(visualTurn('你知道我喜欢什么咖啡吗','', 'both'),undefined)
+  const long=q.padEnd(512,'字')
+  assert.equal(visualTurn(long,'','screen').text,long)
+})
+
+test('stopped and muted screen tracks cannot masquerade as current frames',()=>{
+  for(const track of [{muted:true},{readyState:'ended'},{enabled:false}]){
+    const video={videoWidth:1280,videoHeight:720,readyState:4,srcObject:{getVideoTracks:()=>[track]}}
+    assert.equal(composeVision({},null,video,true,false),undefined)
+  }
 })

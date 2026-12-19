@@ -337,6 +337,28 @@ class HacksonTests(unittest.TestCase):
         self.assertEqual(request("PATCH", base + "/policy", {"network_policy": "deny"})[0], 200)
         self.assertEqual(request("GET", base + "/policy")[1]["network_policy"], "deny")
 
+    def test_visual_name_uses_only_current_frame(self):
+        session = self.app.chief._resolve_session(None)
+        self.app.chief._add_message(session["id"], "assistant", "这个人叫小暖", session["persona_id"])
+        with patch.object(self.app.chief.memory, "retrieve") as retrieve:
+            code, result = self.app.request("POST", "/api/chief/chat", dict(
+                message="屏幕上是谁？", image="data:image/jpeg;base64,/9j/2Q==", image_source="screen"))
+            self.assertEqual(code, 200, result)
+            retrieve.assert_not_called()
+        sent = "".join(packet.get("text", "") for packet in self.worker.sent)
+        self.assertIn("当前共享屏幕", sent)
+        self.assertIn("无法确认姓名", sent)
+        self.assertNotIn("小暖", sent)
+        self.assertIn("personality", self.worker.sent[0])
+
+    def test_image_source_validation(self):
+        for source in ("camera", "other", ["both"]):
+            code, _ = self.app.request("POST", "/api/chief/chat", dict(
+                message="这个人是谁", image_source=source,
+                image=None if source=="camera" else "data:image/jpeg;base64,/9j/2Q=="))
+            self.assertEqual(code, 400)
+        self.assertEqual(self.worker.sent, [])
+
     def test_image_and_text(self):
         code, result = self.app.request("POST", "/api/chief/chat", dict(
             message="画面内容", image="data:image/jpeg;base64,/9j/2Q=="))

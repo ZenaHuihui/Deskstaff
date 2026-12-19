@@ -1,5 +1,5 @@
 import { LiveUplink, type Block, type VisionSource } from './liveUplink'
-import { composeVision, type Picture } from './liveVision'
+import { composeVision, visualTurn, wantsScreen, type Picture } from './liveVision'
 import { idle } from './idle'
 import { api } from './api'
 import { SpeechBoundary, Utterance, withFacts } from './speech'
@@ -240,6 +240,12 @@ class PerceptionManager {
       final:release || !!text, ready:!lookups.length,
       deadline:now + (this.uplink.constrained(now, socket.bufferedAmount) ? 400 : publicN1x ? 1350 : 1000),
     }
+    // Freeze the screen the user was asking about before the optional ASR lookup.
+    // Store only in the bounded outgoing queue. Do not transmit a stale shared track.
+    if (release && phrase && this.screenStream && !block.screenshot) {
+      block.screenAtEnd = this.picture(true, false, true)?.url
+      block.screenTrack = this.screenStream.getVideoTracks()[0]
+    }
     if (!this.uplink.add(block)) {
       usePerceptionStore.getState().patchMic({lastError:'网络持续拥塞，部分语音未送达，请重复上一句'})
     }
@@ -274,11 +280,27 @@ class PerceptionManager {
     const due = now - this.lastImageAt >= Math.max(s.intervalMs - 90, constrained ? 2300 : 0)
     let picture: Picture | undefined
     if (block.screenshot) picture = {source:'screen',url:block.screenshot}
+    else if (wantsScreen(block.text || block.transcript || '')) {
+      const track = this.screenStream?.getVideoTracks()[0]
+      if (block.screenAtEnd && track && track === block.screenTrack && track.readyState === 'live' && !track.muted && track.enabled) {
+        picture = {source:'screen',url:block.screenAtEnd}
+      } else if (!block.screenTrack) picture = this.picture(true,false,true)
+    }
     else if (due || block.final || (block.speech && !constrained)) picture = this.picture(true,constrained)
     const facts = block.generation === useAppStore.getState().profile?.generation ? block.facts || [] : []
-    const text = withFacts(block.text,facts,block.transcript)
+    const visual = visualTurn(block.text,block.transcript || '',picture?.source)
+    const text = visual?.text ?? withFacts(block.text,facts,block.transcript)
     const jpeg = picture?.url.split(',')[1]
-    const data = JSON.stringify({...block.audio,text,jpeg})
+    const audio = {...block.audio}
+    if (visual?.missing) {
+      this.waitingForInput = true
+      audio.user_speaking = true
+      useAppStore.getState().pushToast({message:'没有收到共享屏幕，请检查共享窗口后重试',variant:'warn'})
+    } else if (visual && text && audio.silence === true && !audio.user_speaking) {
+      // Only request an explicit response on a silent, typed visual turn.
+      audio.initiate = true
+    }
+    const data = JSON.stringify({...audio,text,jpeg})
     try { socket.send(data) } catch {
       s.patchMic({lastError:'本段音频发送失败'})
       this.disableMic()
@@ -288,7 +310,7 @@ class PerceptionManager {
     this.uplink.track({sent:now, source:picture?.source, bytes:jpeg?.length || 0})
     s.patchMic({chunksSent:s.mic.chunksSent+1,framesSent:s.mic.framesSent+1,
       bytesSent:s.mic.bytesSent+data.length,lastSentAt:formatTime()})
-    if (text !== block.text) useAppStore.getState().pushToast({message:'本轮已附带长期记忆'})
+    if (visual === undefined && text !== block.text) useAppStore.getState().pushToast({message:'本轮已附带长期记忆'})
   }
 
   picture(live = false, constrained = false, screenOnly = false): Picture | undefined {

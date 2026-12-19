@@ -10,6 +10,22 @@ from .hackson_model import ModelBusy, check_profile
 from .memory import loads
 from .memory_service import MemoryBackendError
 
+_IMAGE_LAYOUT = {
+    "screen": "当前共享屏幕",
+    "camera": "当前摄像头",
+    "both": "上半为共享屏幕，下半为摄像头",
+}
+_IMAGE_PERSON = re.compile(r"谁|姓名|叫啥|哪位|名字|什么人|who (?:is|are)", re.I)
+
+
+def _visual_identity(message):
+    if not _IMAGE_PERSON.search(message):
+        return False
+    # An active camera also accompanies unrelated personal questions.
+    return bool(re.search(r"屏幕|画面|图[上里中片]|照片|视频|摄像头|这个人|这位|他|她|这是谁|那是谁|screen|image|picture", message, re.I)
+                or re.fullmatch(r"(?:是)?谁[呀啊呢？?。 ]*", message.strip()))
+
+
 _TASK_PATTERNS = [
     re.compile(r"(帮我|替我|给我|请你?).{0,18}(查|调研|检索|整理|对比|写|做|生成|准备|安排|汇总|梳理|列成|列个)"),
     re.compile(r"(查一下|查查|调研一下|调研|检索一下|整理成|整理一下|对比一下|生成一份|写一份|做一份|准备一份|外派|搜一下)"),
@@ -110,9 +126,15 @@ class ChiefChatMixin:
             raise RuntimeError("模型没有返回任何内容")
         return text
 
-    def _generate_chat(self, session: dict, persona_id: str, message: str, hits: list[dict], personality=None, on_delta=None, image=None) -> tuple[str, dict]:
-        history = self.list_messages(session["id"], limit=14)
-        messages = [{"role": "system", "content": self._chat_system_prompt(persona_id, hits)}]
+    def _generate_chat(self, session: dict, persona_id: str, message: str, hits: list[dict], personality=None, on_delta=None, image=None, image_source=None) -> tuple[str, dict]:
+        # A saved persona, prior guess or memory isn't evidence of a name in a new image.
+        identify = bool(image and _visual_identity(message))
+        history = [] if identify else self.list_messages(session["id"], limit=14)
+        system = ("请用简短中文回答。人名只读画面中与此人对应的明确标注，标注不清就说无法确认姓名。"
+                  if identify else self._chat_system_prompt(persona_id, hits))
+        if image:
+            system += "\n画面来源：" + _IMAGE_LAYOUT.get(image_source, "本次附图") + "。以当前画面为准。"
+        messages = [{"role": "system", "content": system}]
         for item in history:
             role = "user" if item["role"] == "user" else "assistant"
             messages.append({"role": role, "content": item["content"]})
@@ -133,7 +155,7 @@ class ChiefChatMixin:
 
     # ------------------------------------------------------------------ chat
     def chat(self, message: str, session_id: str | None = None, force_channel: str | None = None,
-             personality=None, on_delta=None, image=None, workspace_staff=None) -> dict:
+             personality=None, on_delta=None, image=None, workspace_staff=None, image_source=None) -> dict:
         text = str(message if message is not None else "").strip()
         if not text:
             raise ValueError("message 不能为空")
@@ -151,6 +173,8 @@ class ChiefChatMixin:
             if self.persona_engine.engine_name != "vector":
                 raise ValueError("personality 仅用于向量模式")
             personality = check_profile(personality)
+        if image_source is not None and (not image or not isinstance(image_source, str) or image_source not in _IMAGE_LAYOUT):
+            raise ValueError("image_source 需要对应图片，取值为 screen、camera 或 both")
         if image is not None:
             if not isinstance(image, str) or not image.startswith(("data:image/jpeg;base64,", "data:image/png;base64,")) or len(image) > 950000:
                 raise ValueError("图片需要不超过 950000 字符的 JPEG 或 PNG data URL")
@@ -178,7 +202,7 @@ class ChiefChatMixin:
 
         hits: list[dict] = []
         memory_warning = ""
-        if not trial:
+        if not trial and not (image and _visual_identity(text)):
             try:
                 hits = self.memory.retrieve(text, top_k=3, record_access=True)
                 if self.persona_engine.engine_name == "vector":
@@ -187,7 +211,7 @@ class ChiefChatMixin:
             except Exception as exc:  # noqa: BLE001
                 memory_warning = f"长期记忆检索失败：{type(exc).__name__}: {exc}"
         try:
-            reply, inference = self._generate_chat(session, persona_id, text, hits, personality, on_delta, image)
+            reply, inference = self._generate_chat(session, persona_id, text, hits, personality, on_delta, image, image_source)
         except (ModelBusy, BrokenPipeError, ConnectionResetError):
             raise
         except Exception as exc:  # noqa: BLE001
