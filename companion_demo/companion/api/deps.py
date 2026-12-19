@@ -36,7 +36,7 @@ class AppServices:
 def reset_chief_tables(chief: ChiefService) -> None:
     tables = ["chief_events", "chief_artifacts", "chief_egress_audit", "chief_jobs", "chief_grants",
               "chief_consents", "chief_approvals", "chief_steps", "chief_tasks", "chief_messages",
-              "chief_agents", "chief_sessions", "chief_meta"]
+              "chief_agents", "chief_sessions", "chief_meta", "chief_proactive_runs"]
     with chief.lock:
         for table in tables:
             chief.conn.execute(f"DELETE FROM {table}")

@@ -128,9 +128,10 @@ class HacksonAdapter:
             vector_id = (context.get("persona") or {}).get("persona_vector_id")
             profile = self.profiles[vector_id or context.get("persona_id") or self.default_id]
             start["personality"] = check_profile(context.get("personality", profile))
-        use_http = self.stream_url and len(blocks) == 1 and not images and cancel_event is None
+        limit = context.get("max_new_tokens", 160)
+        use_http = limit == 160 and self.stream_url and len(blocks) == 1 and not images and cancel_event is None
         events = (self._sse(start, blocks[0]) if use_http else
-                  self._websocket(start, blocks, images, cancel_event))
+                  self._websocket(start, blocks, images, cancel_event, limit))
         with closing(events):
             ready = next(events, None)
             if not ready or ready.get("event") != "ready":
@@ -140,7 +141,7 @@ class HacksonAdapter:
             for packet in events:
                 if packet.get("event") == "done":
                     context["inference"] = {key: packet.get(key) for key in
-                                            ("first_text_ms", "finish_ms", "injection_steps")}
+                                            ("first_text_ms", "finish_ms", "injection_steps", "finish_reason")}
                     context["inference"].update(personality=ready.get("personality"),
                                                 steering=ready.get("steering"),
                                                 transport="sse" if use_http else "ws")
@@ -168,7 +169,7 @@ class HacksonAdapter:
                 raise ModelBusy("MiniCPM 正在处理另一会话，请稍后重试") from exc
             raise RuntimeError(f"模型流接口 HTTP {exc.code}") from exc
 
-    def _websocket(self, start, blocks, images, cancel_event):
+    def _websocket(self, start, blocks, images, cancel_event, limit=160):
         deadline = time.monotonic() + self.timeout
         ws = connect_websocket(self.endpoint, timeout=min(12, self.timeout))
         try:
@@ -180,7 +181,10 @@ class HacksonAdapter:
             for text in blocks[:-1]:
                 ws.send_json({"op": "push", "text": text})
                 _receive(ws, deadline, cancel_event, {"ack"})
-            ws.send_json({"op": "finish", "text": blocks[-1]})
+            finish = {"op": "finish", "text": blocks[-1]}
+            if limit != 160:
+                finish["max_new_tokens"] = limit
+            ws.send_json(finish)
             while True:
                 yield _receive(ws, deadline, cancel_event, {"delta", "done"})
         except WebSocketCancelled as exc:

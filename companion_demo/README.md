@@ -210,6 +210,7 @@ python -m companion --mock --no-browser                                # 当前 
 | **记忆与模型** | 模型/Embedding 配置与 Key 状态、Embedding 连接检查、选型说明、记忆检索、离线整理、长期记忆列表（Memory Inspector） |
 | 顶部状态条 | 模型 / Embedding / 人格 / SSE；SSE 实时刷新任务、审批、Job、审计、试聘与记忆，断开时自动轮询兜底 |
 | **后台调试台（页签 07）** | 与主控制台同一页面、同一浅色主题（`/chief#debug`，`/chief/debug` 为同页别名并自动切到该页签）：双工会话创建/切换、麦克风/摄像头/屏幕共享/模拟流/手动 base64 输入采集与流式写入、原始事件列表与导出、全局事件总线、任意 HTTP 请求回放（详见 docs/CHIEF_DEMO.md 7.1） |
+| **主动侦测测试（页签 08）** | 与主控制台同一页面（`/chief#proactive`，`/chief/proactive` 为同页别名并自动切到该页签）：**双工模型自身侦测 + 单一音色**——创建带 `proactive` 的双工会话时把主动行为规则（用户交互优先、五幕场景规则、阈值）注入双工 `system_prompt`，由双工模型自己看画面 / 听声音决定何时 `listen` 或开口（文本 `output.text` + 语音 `output.audio` 同一路语音；页面只播放 `output.audio`，不用浏览器 TTS、不另调文本模型）；后端 watcher 只观察真实双工流（人声 RMS、打断候选、画面静止、speech burst）并按当前场景期望（`speak` / `reply` / `quiet` / `sleep`）判定，用户直接发言的回应不计作主动侦测；页面支持「✅ 我已完成该动作（开始判定）」标记 cue、第 2/4 幕语音自动触发回应观察、第 3 幕 60s 观察点 / 阈值自动观察；`--mock` 或云端 `minicpm_realtime` 双工可用，`hackson`（N1X）下 Chief 双工不可用（详见 docs/CHIEF_DEMO.md 7.2 与 docs/ProactiveLab.md） |
 
 ### 8. 幕僚后端关键流程与接口
 
@@ -230,6 +231,7 @@ python -m companion --mock --no-browser                                # 当前 
 | 任务/审批 | `GET /api/chief/tasks`、`GET /api/chief/tasks/{id}`、`POST /api/chief/tasks/{id}/cancel`、`GET /api/chief/approvals`、`POST /api/chief/approvals/{id}/approve`、`POST /api/chief/approvals/{id}/reject` |
 | A2A | `GET/POST /api/chief/agents`、`GET /api/chief/grants`、`POST /api/chief/grants/{id}/revoke`、`GET /api/chief/jobs`、`POST /api/chief/jobs/{id}/respond`、`GET /api/chief/audit`、`GET /api/chief/artifacts` |
 | 记忆 | `GET /api/chief/memories`、`GET /api/chief/memory/status`、`POST /api/chief/memory/search`、`POST /api/chief/memory/consolidate` |
+| 主动侦测 | `GET /api/chief/proactive/capabilities`、`GET /api/chief/proactive/scenarios`、`POST /api/chief/proactive/evaluate`、`POST /api/chief/proactive/run`、`GET /api/chief/proactive/runs`、`GET /api/chief/proactive/runs/{id}`；实时双工：`GET /api/chief/proactive/live/{session_id}`、`POST /api/chief/proactive/live/{session_id}/start|stop|evaluate` |
 | 内置演示 A2A 服务 | `GET /demo-agent/.well-known/agent-card.json`、`POST /demo-a2a`（JSON-RPC 2.0） |
 
 ### 9. 新增文件与配置

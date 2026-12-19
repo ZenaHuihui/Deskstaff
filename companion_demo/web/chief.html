@@ -25,6 +25,7 @@
       <button data-tab="a2a"><span class="num">05</span>A2A 连接</button>
       <button data-tab="knowledge"><span class="num">06</span>记忆与模型</button>
       <button data-tab="debug"><span class="num">07</span>后台调试台<em class="nav-dev">DEV</em></button>
+      <button data-tab="proactive"><span class="num">08</span>主动侦测<em class="nav-dev">LAB</em></button>
     </nav>
     <div class="side-card" id="side-card">
       <div class="side-row"><span>主模型</span><b id="side-model">—</b></div>
@@ -488,10 +489,88 @@
       </div>
       <div id="dbg-toast" class="dbg-toast hidden" role="status"></div>
     </section>
+    <!-- 08 Proactive detection during realtime duplex (developer-only, same page/theme) -->
+    <section id="view-proactive" class="view">
+      <div class="panel dbg-head">
+        <div>
+          <h3>主动业务 · 实时双工行为侦测</h3>
+          <p class="muted">在真实的实时双工会话中侦测主动行为：浏览器采集麦克风（16kHz float32 PCM）与摄像头 / 屏幕画面流式写入 <code>/api/chief/realtime/sessions</code>，后端实时监听双工输入输出流（人声活动、实时打断候选、画面静止、秘书输出）并在双工过程中调用模型判定行为、触发主动动作；按左侧演绎脚本在镜头前 / 屏幕前表现即可。</p>
+        </div>
+        <div class="dbg-pills">
+          <span id="pro-pill-model" class="dbg-pill">model…</span>
+          <span id="pro-pill-session" class="dbg-pill">session…</span>
+          <span id="pro-pill-state" class="dbg-pill">idle</span>
+        </div>
+      </div>
+      <div class="dbg-grid">
+        <section class="dbg-panel dbg-span-2">
+          <h2>A. 实时双工会话（演绎环境：真实麦克风 + 摄像头 / 屏幕）</h2>
+          <div class="dbg-row">
+            <label class="pro-inline">模式 <select id="pro-live-mode">
+              <option value="video">video · 音频 + 画面（麦克风 + 摄像头 / 屏幕）</option>
+              <option value="audio">audio · 仅音频（无画面）</option>
+            </select></label>
+            <label class="pro-inline">人格 <select id="pro-persona"></select></label>
+            <label class="pro-inline">侦测场景 <select id="pro-scenario-select"></select></label>
+            <label class="pro-inline"><input id="pro-live-auto" type="checkbox" checked> 自动观察</label>
+            <label class="pro-inline">等待响应 s <input id="pro-live-wait" type="number" min="1" max="60" value="12" style="width:64px"></label>
+            <label class="pro-inline">安静观察 s <input id="pro-live-quiet" type="number" min="1" max="60" value="6" style="width:64px"></label>
+            <label class="pro-inline">静止阈值 s <input id="pro-live-still" type="number" min="1" max="3600" value="420" style="width:74px"></label>
+          </div>
+          <div class="dbg-row">
+            <button id="pro-live-start" type="button" class="dbg-primary">▶ 开启实时双工并侦测</button>
+            <button id="pro-live-stop" type="button" disabled>■ 结束会话</button>
+            <button id="pro-live-eval" type="button" disabled title="按演绎步骤做完动作后点击：开始观察双工模型是否自己在实时双工中侦测并响应">✅ 我已完成该动作（开始判定）</button>
+            <button id="pro-audio-toggle" type="button" title="播放/静音实时双工上游的 output.audio（与双工模型同一音色；侦测话语由双工模型自己说出，不再使用浏览器 TTS）">🔊 播放双工语音：开</button>
+            <button id="pro-live-cam" type="button">打开摄像头预览</button>
+            <button id="pro-live-screen-btn" type="button">共享屏幕（video 模式优先发送屏幕帧）</button>
+          </div>
+          <div class="pro-preview-wrap">
+            <div class="pro-shot-box">
+              <video id="pro-live-camera" class="hidden" muted playsinline></video>
+              <span class="dbg-muted">摄像头预览（video 模式约 1 秒一帧随音频窗口上行）</span>
+            </div>
+            <div class="pro-shot-box">
+              <img id="pro-live-screen-img" class="hidden" alt="screen preview">
+              <video id="pro-live-screen-src" class="hidden" muted playsinline></video>
+              <span class="dbg-muted">屏幕共享预览（开启后优先发送屏幕帧）</span>
+            </div>
+          </div>
+          <div id="pro-live-hint" class="dbg-muted">尚未开启。点击「▶ 开启实时双工并侦测」会创建带主动行为规则的实时双工会话（当前 provider 需支持双工：mock 或 minicpm_realtime）——双工模型自己看画面、听声音并决定是否开口（文本 output.text + 语音 output.audio 同一音色），侦测与双工不再各调一次模型；用户直接说话/插话永远优先于主动行为。按演绎步骤做完后点「✅ 我已完成该动作（开始判定）」观察双工模型是否响应。</div>
+          <div id="pro-live-stats" class="dbg-kv"></div>
+        </section>
+
+        <section class="dbg-panel">
+          <h2>B. 演绎脚本与实时感知</h2>
+          <div id="pro-brief" class="pro-brief"><div class="dbg-muted">加载场景中…</div></div>
+          <div id="pro-cue" class="pro-cue idle">选择场景并开启实时双工后，按演绎步骤在镜头前 / 屏幕前表现。</div>
+          <div id="pro-live-state" class="dbg-kv"></div>
+          <div id="pro-live-timeline" class="pro-timeline"></div>
+        </section>
+
+        <section class="dbg-panel">
+          <h2>C. 实时侦测结果（双工过程中由模型判定）</h2>
+          <div id="pro-summary" class="dbg-kv"></div>
+          <div id="pro-results" class="pro-results"><div class="dbg-muted">开启实时双工后，模型会在实时打断候选、画面静止观察点 / 阈值、自动间隔或点击「立即侦测当前画面」时判定当前行为。</div></div>
+        </section>
+
+        <section class="dbg-panel dbg-span-2">
+          <h2>D. 最近检测记录（持久化于 chief_proactive_runs，含离线场景自检）</h2>
+          <div class="dbg-toolbar">
+            <button id="pro-history-refresh" type="button">刷新记录</button>
+            <span id="pro-history-hint" class="dbg-muted"></span>
+          </div>
+          <div id="pro-history" class="pro-history-list"></div>
+          <pre id="pro-history-detail" class="dbg-pre hidden"></pre>
+        </section>
+      </div>
+      <div id="pro-toast" class="dbg-toast hidden" role="status"></div>
+    </section>
   </main>
 </div>
 <div id="toast" class="toast hidden" role="status"></div>
 <script src="/assets/chief.js"></script>
 <script src="/assets/chief-debug.js"></script>
+<script src="/assets/chief-proactive.js"></script>
 </body>
 </html>

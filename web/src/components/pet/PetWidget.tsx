@@ -29,7 +29,7 @@ const STATE_ACCENT: Record<PetState, string> = {
 }
 
 /** Matching cartoon stick-figure sitting at a laptop desk (mirrors desktop/pet.py) */
-function StickmanAvatar({ state }: { state: PetState }) {
+export function StickmanAvatar({ state }: { state: PetState }) {
   const accent = STATE_ACCENT[state]
   const isSleep = state === 'sleep'
   const isWorking = state === 'working'

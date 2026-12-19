@@ -337,6 +337,46 @@ class HacksonTests(unittest.TestCase):
         self.assertEqual(request("PATCH", base + "/policy", {"network_policy": "deny"})[0], 200)
         self.assertEqual(request("GET", base + "/policy")[1]["network_policy"], "deny")
 
+    def test_visual_name_uses_only_current_frame(self):
+        session = self.app.chief._resolve_session(None)
+        self.app.chief._add_message(session["id"], "assistant", "这个人叫小暖", session["persona_id"])
+        with patch.object(self.app.chief.memory, "retrieve") as retrieve:
+            code, result = self.app.request("POST", "/api/chief/chat", dict(
+                message="屏幕上是谁？", image="data:image/jpeg;base64,/9j/2Q==", image_source="screen"))
+            self.assertEqual(code, 200, result)
+            retrieve.assert_not_called()
+        sent = "".join(packet.get("text", "") for packet in self.worker.sent)
+        self.assertIn("当前共享屏幕", sent)
+        self.assertIn("无法确认姓名", sent)
+        self.assertNotIn("小暖", sent)
+        self.assertIn("personality", self.worker.sent[0])
+
+    def test_image_source_validation(self):
+        for source in ("camera", "other", ["both"]):
+            code, _ = self.app.request("POST", "/api/chief/chat", dict(
+                message="这个人是谁", image_source=source,
+                image=None if source=="camera" else "data:image/jpeg;base64,/9j/2Q=="))
+            self.assertEqual(code, 400)
+        self.assertEqual(self.worker.sent, [])
+
+    def test_continue_uses_most_recent_code_even_after_a_stray_screen_answer(self):
+        chief = self.app.chief
+        main = chief._resolve_session(None)
+        for n in range(16):
+            chief._add_message(main["id"], "user", "旧话题" + str(n), main["persona_id"])
+        for role, text in (("user", "用cpp写快速排序"), ("assistant", "```cpp\nvoid quickSort() {"),
+                           ("user", "继续"), ("assistant", "当前屏幕显示为聊天界面")):
+            chief._add_message(main["id"], role, text, main["persona_id"])
+        code, _ = self.app.request("POST", "/api/chief/chat", {"message":"继续"})
+        self.assertEqual(code, 200)
+        payload = "".join(packet.get("text", "") for packet in self.worker.sent)
+        self.assertIn("用cpp写快速排序", payload)
+        self.assertIn("quickSort", payload)
+        self.assertNotIn("当前屏幕显示", payload)
+        self.assertNotIn("旧话题", payload)
+        self.assertEqual(self.worker.sent[-1]["max_new_tokens"], 1024)
+        self.assertEqual(chief.list_messages("main", limit=2)[0]["content"], "继续")
+
     def test_image_and_text(self):
         code, result = self.app.request("POST", "/api/chief/chat", dict(
             message="画面内容", image="data:image/jpeg;base64,/9j/2Q=="))

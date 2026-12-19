@@ -4,6 +4,7 @@ import { formatTime, uid } from '../lib/utils'
 import { usePetStore } from './petStore'
 import { useAppStore } from './appStore'
 import { useMemoryStore } from './memoryStore'
+import { textFollowUp, wantsScreen } from '../lib/liveVision'
 import { streamChat } from '../lib/stream'
 import { useTasksStore } from './tasksStore'
 import { perceptionManager } from '../lib/perception'
@@ -156,8 +157,13 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       return get().sendUserMessage(text,opts)
     }
     const capture = usePerceptionStore.getState()
+    const screenOnly = !opts?.forceTool && (opts?.source === 'screen' || wantsScreen(text))
+    if (screenOnly && (capture.pausedAll || !capture.screen.active)) {
+      app.pushToast({message:'没有收到屏幕画面，请点「截图提问」选择要共享的窗口',variant:'warn'})
+      return
+    }
     if (capture.mic.active) {
-      if (opts?.forceTool || !perceptionManager.supplement(text, opts?.source === 'screen')) {
+      if (opts?.forceTool || !perceptionManager.supplement(text, screenOnly)) {
         app.pushToast({message:'请先结束语音或等待通话连接',variant:'warn'})
         return
       }
@@ -168,9 +174,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       app.pushToast({message:'请等待当前回复完成',variant:'warn'})
       return
     }
-    const picture = opts?.forceTool ? undefined : perceptionManager.picture(false,false,opts?.source === 'screen')
+    const textOnly = opts?.forceTool || (!screenOnly && textFollowUp(text))
+    const picture = textOnly ? undefined : perceptionManager.picture(false,false,screenOnly)
     const image = picture?.url
-    if (!image && !opts?.forceTool && !capture.pausedAll && (capture.camera.active || capture.screen.active)) {
+    if (!image && !textOnly && !capture.pausedAll && (capture.camera.active || capture.screen.active)) {
       app.pushToast({message:'画面尚未就绪，请等预览出现后重试',variant:'warn'})
       return
     }
@@ -190,7 +197,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           pet.setState('speaking')
         }
         get().appendDelta(id, chunk)
-      }, opts?.forceTool, image, app.profile?.generation)
+      }, opts?.forceTool, image, app.profile?.generation, picture?.source)
       if (current !== controller) return
       if (picture && result.inference) perceptionManager.confirmPicture(picture.source,picture.url.length)
       if (result.profile && result.profile.generation === useAppStore.getState().profile?.generation)
@@ -204,6 +211,7 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
       }))
       get().finishStream(id,{ttft_ms:Math.round((first || performance.now()) - started),
         total_ms:Math.round(performance.now()-started),where:'local'})
+      if (info?.finish_reason === 'length') app.pushToast({message:'已达到本轮长度上限，发送“继续”可接着回答', variant:'warn'})
       if (result.memory_warning) app.pushToast({message:result.memory_warning, variant:'warn'})
       pet.showBubble({text:result.reply.slice(0,64),source:hits?'memory':'local'})
       if (result.task) {

@@ -1,3 +1,4 @@
+import type { VisionSource } from './liveUplink'
 import type { AdaptiveProfile, PersonaTraitsVector } from '../types'
 
 export function toPersonality(t: PersonaTraitsVector) {
@@ -24,18 +25,18 @@ interface Completion {
   memories?: {id: number; content: string}[]
   remembered?: 'created'|'exists'|'skipped'
   memory_warning?: string
-  inference?: {injection_steps: number; steering?: {layer: number}; first_text_ms: number}
+  inference?: {finish_reason?: string; injection_steps: number; steering?: {layer: number}; first_text_ms: number}
   task?: {id: string; state: string}
 }
 
 export async function streamChat(
   message: string, traits: PersonaTraitsVector, signal: AbortSignal,
-  delta: (text: string) => void, task = false, image?: string, generation?: string,
+  delta: (text: string) => void, task = false, image?: string, generation?: string, imageSource?: VisionSource,
 ): Promise<Completion> {
   const response = await fetch((import.meta.env?.BASE_URL || '/') + 'api/chief/chat/stream', {
     method: 'POST', headers: {'Content-Type':'application/json'}, signal,
     body: JSON.stringify({message, interaction:generation ? {generation, event_id:crypto.randomUUID()} : undefined,
-      personality: toPersonality(traits), force_channel: task ? 'task' : 'chat', image}),
+      personality: toPersonality(traits), force_channel: task ? 'task' : 'chat', image, image_source:imageSource}),
   })
   if (!response.ok || !response.body) {
     const err = await response.json().catch(() => null)

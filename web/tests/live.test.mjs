@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {LiveUplink} from '../src/lib/liveUplink.ts'
-import {composeVision} from '../src/lib/liveVision.ts'
+import {composeVision,visualTurn,wantsScreen} from '../src/lib/liveVision.ts'
 
 const block = (id, speech=false, final=false) => ({id, speech, final, ready:true, deadline:1200, audio:{}, text:''})
 test('long calls keep the model window bounded and replace queued silence before speech',()=>{
@@ -87,4 +87,81 @@ test('quiet hours cover midnight, equal limits disable and the end is exclusive'
   for(const clock of ['08:00','18:30']) assert(!quietTime(clock,'22:30','08:00'))
   assert(quietTime('12:20','12:00','14:00'))
   assert(!quietTime('12:20','12:00','12:00'))
+})
+
+test('screen questions prefer current screen evidence over a second camera or unrelated names',()=>{
+  const q='你看我屏幕，这个人是谁？'
+  assert.ok(wantsScreen(q))
+  assert.ok(wantsScreen('看一下屏幕上是谁'))
+  assert.ok(!wantsScreen('如何开启屏幕共享？'))
+  assert.ok(!wantsScreen('我的屏幕坏了怎么修？'))
+  assert.ok(!wantsScreen('你是谁'))
+  assert.deepEqual(visualTurn('',q,'screen'),{missing:false,text:''})
+  const input=visualTurn(q,'','screen').text
+  assert.match(input,/共享屏幕/)
+  assert.ok(input.includes(q))
+  assert.ok(!input.includes('小暖'))
+  assert.match(visualTurn('这个人是谁','', 'both').text,/上半是屏幕/)
+  for (const source of [undefined,'camera']) assert.ok(visualTurn(q,'',source).missing)
+  assert.equal(visualTurn('','', 'both'),undefined)
+  assert.equal(visualTurn('你知道我喜欢什么咖啡吗','', 'both'),undefined)
+  const long=q.padEnd(512,'字')
+  assert.equal(visualTurn(long,'','screen').text,long)
+})
+
+test('stopped and muted screen tracks cannot masquerade as current frames',()=>{
+  for(const track of [{muted:true},{readyState:'ended'},{enabled:false}]){
+    const video={videoWidth:1280,videoHeight:720,readyState:4,srcObject:{getVideoTracks:()=>[track]}}
+    assert.equal(composeVision({},null,video,true,false),undefined)
+  }
+})
+
+import {ReplyWatch} from '../src/lib/replyWatch.ts'
+
+test('two listening receipts trigger exactly one retry, never a second one',()=>{
+  const watch=new ReplyWatch()
+  const id=watch.begin('v1')
+  watch.sent(id,500)
+  watch.ack(undefined,undefined,true,false)
+  watch.ack(id,'',true,false)
+  assert.equal(watch.poll(2300,'v1'),undefined)
+  watch.ack(undefined,'',true,false)
+  assert.equal(watch.poll(2300,'v1'),undefined)
+  watch.transcript(id,' 三加五等于几？ ')
+  assert.deepEqual(watch.poll(2400,'v1'),{id,failed:false,text:'三加五等于几？'})
+  watch.sent(id,2400)
+  watch.ack(id,'',true,false)
+  watch.ack(undefined,'',true,false)
+  assert.deepEqual(watch.poll(4200,'v1'),{failed:true})
+  assert.equal(watch.active,false)
+})
+
+test('real reply, fresh speech and a profile switch prevent stale replay',()=>{
+  const watch=new ReplyWatch()
+  const id=watch.begin('v1','第一个问题')
+  watch.sent(id,0)
+  watch.ack(id,'',true,false)
+  watch.ack(undefined,'收到',false,false)
+  assert.equal(watch.active,false)
+  const second=watch.begin('v1')
+  watch.cancel()
+  const third=watch.begin('v1','第三个问题')
+  watch.transcript(second,'上个问题')
+  watch.sent(third,500)
+  watch.ack(third,'',false,true)
+  assert.equal(watch.poll(2000,'v2'),undefined)
+  assert.equal(watch.active,false)
+})
+
+test('empty turn end is recoverable, missing transcript never fabricates a question',()=>{
+  const watch=new ReplyWatch()
+  const id=watch.begin(undefined,'帮我看屏幕')
+  watch.sent(id,100)
+  watch.ack(id,'',false,true)
+  assert.equal(watch.poll(400,undefined).text,'帮我看屏幕')
+  const next=watch.begin('v1')
+  watch.sent(next,0)
+  watch.ack(next,'',false,true)
+  assert.equal(watch.poll(500,'v1'),undefined)
+  assert.deepEqual(watch.poll(6100,'v1'),{failed:true})
 })

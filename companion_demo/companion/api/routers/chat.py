@@ -32,6 +32,8 @@ def _parse_chat_options(data: dict) -> tuple[str, dict]:
     }
     if "image" in data:
         options["image"] = data["image"]
+    if "image_source" in data:
+        options["image_source"] = data["image_source"]
     return message, options
 
 
@@ -40,8 +42,9 @@ async def chat(request: Request):
     chief = request.app.state.services.chief
     data = await read_json(request)
     message, options = _parse_chat_options(data)
+    await run_in_threadpool(dashboard.resolve_chat, chief, data.get("interaction"), options)
     result = await run_in_threadpool(chief.chat, **options)
-    if result.get("session_id") == "main":
+    if result.get("session_id") == "main" and (result.get("task") or {}).get("state") != "FAILED":
         result.update(await run_in_threadpool(dashboard.record_chat, chief, data.get("interaction"), message))
     return result
 
@@ -67,8 +70,9 @@ async def chat_stream(request: Request):
             events.put(("event", event, fields))
 
         try:
+            dashboard.resolve_chat(chief, interaction, options)
             result = chief.chat(**options, on_delta=lambda text: emit("delta", text=text))
-            if result.get("session_id") == "main":
+            if result.get("session_id") == "main" and (result.get("task") or {}).get("state") != "FAILED":
                 result.update(dashboard.record_chat(chief, interaction, message))
             emit("done", **result)
         except _BROKEN:
