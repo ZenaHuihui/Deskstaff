@@ -1,0 +1,61 @@
+/* Deskstaff Design Tokens — Aligned with banner.svg & frontend-design.md v0.1 */
+
+:root,
+[data-skin='obsidian'] {
+  --bg: #0b0e14;
+  --surface: #12151f;
+  --surface-2: #171b28;
+  --surface-3: #1e2334;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --primary: #6c5ce7;
+  --primary-soft: rgba(108, 92, 231, 0.14);
+  --primary-glow: rgba(108, 92, 231, 0.28);
+  --accent: #22e0d0;
+  --accent-soft: rgba(34, 224, 208, 0.12);
+  --warn: #ff6b6b;
+  --warn-soft: rgba(255, 107, 107, 0.13);
+  --text-1: #e6e9f2;
+  --text-2: #9aa3bc;
+  --text-3: #6b7385;
+  --shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Built-in skin 2: Slate Indigo */
+[data-skin='slate'] {
+  --bg: #0a0d12;
+  --surface: #11161f;
+  --surface-2: #161d29;
+  --surface-3: #1c2535;
+  --primary: #5e81f4;
+  --primary-soft: rgba(94, 129, 244, 0.14);
+  --primary-glow: rgba(94, 129, 244, 0.24);
+  --accent: #38d9a9;
+  --accent-soft: rgba(56, 217, 169, 0.12);
+}
+
+/* Built-in skin 3: Warm Graphite */
+[data-skin='graphite'] {
+  --bg: #0d0d10;
+  --surface: #141419;
+  --surface-2: #1b1b22;
+  --surface-3: #23232c;
+  --primary: #8b7bff;
+  --primary-soft: rgba(139, 123, 255, 0.14);
+  --primary-glow: rgba(139, 123, 255, 0.26);
+  --accent: #f0b46b;
+  --accent-soft: rgba(240, 180, 107, 0.12);
+}
+
+/* Built-in skin 4: Deep Forest */
+[data-skin='emerald'] {
+  --bg: #090e0d;
+  --surface: #101716;
+  --surface-2: #151f1e;
+  --surface-3: #1c2927;
+  --primary: #22c5a6;
+  --primary-soft: rgba(34, 197, 166, 0.14);
+  --primary-glow: rgba(34, 197, 166, 0.24);
+  --accent: #86efac;
+  --accent-soft: rgba(134, 239, 172, 0.12);
+}

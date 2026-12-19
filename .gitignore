@@ -1,0 +1,15 @@
+# Build & dependencies
+node_modules/
+dist/
+__pycache__/
+*.pyc
+*.tsbuildinfo
+.DS_Store
+
+# Local design archives & drafts (not pushed to repo)
+*.zip
+*.png
+personal_staff/
+前端设计/
+智能体伙伴场景案例.md
+智能体伙伴技术方案(1).md
