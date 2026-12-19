@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion'
 import { useAppStore } from './stores/appStore'
 import { useSessionStore } from './stores/sessionStore'
@@ -39,15 +39,42 @@ export default function App() {
   const refreshMetrics = useAppStore((s) => s.refreshMetrics)
   const hydrateBootstrap = useAppStore((s) => s.hydrateBootstrap)
 
-  // Check backend onboarding state once on boot so tabs opened from desktop pet skip intro
+  const [connection, setConnection] = useState(0)
+  const health = useAppStore(s => s.health)
   useEffect(() => {
-    hydrateBootstrap()
-  }, [hydrateBootstrap])
+    void hydrateBootstrap()
+    let stopped = false
+    let pending = false
+    let timer = 0
+    async function probe() {
+      if (pending || stopped) return
+      pending = true
+      window.clearTimeout(timer)
+      const previous = useAppStore.getState().health
+      await refreshHealth()
+      if (stopped) return
+      pending = false
+      const live = useAppStore.getState().health.ok
+      if (live && !previous.ok && previous.model !== '检查模型中') {
+        void hydrateBootstrap()
+      }
+      timer = window.setTimeout(probe, live ? 15000 : 4000)
+    }
+    const visible = () => { if (!document.hidden) void probe() }
+    void probe()
+    window.addEventListener('online', probe)
+    document.addEventListener('visibilitychange', visible)
+    return () => {
+      stopped = true
+      window.clearTimeout(timer)
+      window.removeEventListener('online', probe)
+      document.removeEventListener('visibilitychange', visible)
+    }
+  }, [hydrateBootstrap, refreshHealth])
 
   // Chief events carry task and memory notifications. Chat streams are private to each request.
   useEffect(() => {
-    refreshHealth()
-    if (stage !== 'ready') return
+    if (stage !== 'ready' || !health.ok) return
 
     // Fire parallel non-blocking backend syncs
     refreshMetrics()
@@ -55,21 +82,25 @@ export default function App() {
     useMemoryStore.getState().hydrate()
     usePrivacyStore.getState().hydrate()
 
-    if (hiredPersona) {
-      hydrateSession(hiredPersona)
+    if (hiredPersona && !useSessionStore.getState().streaming) {
+      if (!useSessionStore.getState().messages.length) void hydrateSession(hiredPersona)
       usePetStore.getState().setPosition({
         x: usePetStore.getState().position.x,
         y: usePetStore.getState().position.y,
         edge: useAppStore.getState().prefs.petEdge,
       })
-      usePetStore.getState().showBubble({
-        text: '已就绪。',
-        source: 'local',
-      })
+
     }
 
     const events = new EventSource(import.meta.env.BASE_URL + 'api/chief/stream')
     let opened = false
+    let retry = 0
+    events.onerror = () => {
+      // A 502 closes EventSource permanently in some browsers.
+      if (events.readyState === EventSource.CLOSED && !retry) {
+        retry = window.setTimeout(() => setConnection(n => n + 1), 6000)
+      }
+    }
     events.onopen = () => {
       if (opened) {
         void useAppStore.getState().hydrateBootstrap()
@@ -96,8 +127,11 @@ export default function App() {
         pushToast({message:'任务已完成，结果已加入会话'})
       }
     }
-    return () => events.close()
-  }, [hiredPersona?.id, hydrateSession, refreshHealth, refreshMetrics, stage, pushToast])
+    return () => {
+      window.clearTimeout(retry)
+      events.close()
+    }
+  }, [connection, health.ok, hiredPersona?.id, hydrateSession, refreshMetrics, stage, pushToast])
 
   useEffect(() => {
     if (stage !== 'ready') perceptionManager.disableAll()
@@ -127,6 +161,10 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
+      {!health.ok && health.model !== '检查模型中' &&
+        <div role="status" className="pointer-events-none fixed left-1/2 top-3 z-[100] -translate-x-1/2 rounded-xl border border-border bg-surface px-4 py-2 text-xs text-warn shadow-lg">
+          后端未连接，正在自动重试。恢复后请重新开启语音。
+        </div>}
       {stage !== 'ready' ? (
         <>
           <OnboardingFlow />

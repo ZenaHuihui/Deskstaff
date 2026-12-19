@@ -42,12 +42,15 @@ async function request<T>(path: string, init?: RequestInit, timeoutMs = 45000): 
 export const api = {
   getInferenceMetrics: () => request<import('../types').InferenceMetrics>('/api/metrics/inference', {cache:'no-store'}, 4300),
   async getHealth(): Promise<HealthInfo> {
-    const health = await fetch(root + 'api/chief/health').then(r => r.ok ? r.json() : null).catch(() => null)
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), 5000)
+    const health = await fetch(root + 'api/chief/health', {cache:'no-store', signal:controller.signal})
+      .then(r => r.ok ? r.json() : null).catch(() => null).finally(() => window.clearTimeout(timer))
     const live = health?.ok && health.model_provider === 'hackson'
     return {
       ok: !!live, mode: live ? 'live' : 'offline',
       model: live ? 'MiniCPM-o 4.5' : '后端未连接',
-      engine: live ? 'N1X · ' + (health.embedding_ready ? 'Qwen3 检索就绪' : '检索不可用') : '请检查本机服务',
+      engine: live ? 'N1X · ' + (health.embedding_ready ? 'Qwen3 检索就绪' : '检索不可用') : '正在重连工作台后端',
       vramUsedGb: 0, vramTotalGb: 0, ttftMs: 0, e2eMs: 0,
       wsConnected: false, petConnected: false,
     }

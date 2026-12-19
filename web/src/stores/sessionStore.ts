@@ -46,7 +46,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     const before = get().messages
     const remote = await api.getLatestSession()
     if (get().streaming || get().messages !== before || useAppStore.getState().hiredPersona?.id !== persona.id) return
-    if (remote?.messages && remote.messages.length > 0) {
+    if (!remote) return
+    if (remote.messages && remote.messages.length > 0) {
       set({ messages: remote.messages })
       return
     }
