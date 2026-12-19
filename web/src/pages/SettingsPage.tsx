@@ -92,6 +92,21 @@ export function SettingsPage() {
             />
           </div>
         </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 text-[13px]">
+          <div>
+            <label className="flex items-center gap-2 text-text-1">
+              <input type="checkbox" className="accent-[#6C5CE7]" checked={prefs.proactiveEnabled !== false}
+                onChange={e=>updatePrefs({proactiveEnabled:e.target.checked})}/>
+              主动对话
+            </label>
+            <p className="mt-1 text-xs text-text-3">在前台会话或通话中主动聊一句，等你回应后才会再次发起。遵守勿扰时段。</p>
+          </div>
+          <select className="rounded-md border border-border bg-bg px-2 py-1 text-text-1" aria-label="主动对话等待时间"
+            disabled={prefs.proactiveEnabled===false} value={prefs.proactiveSeconds ?? 90}
+            onChange={e=>updatePrefs({proactiveSeconds:Number(e.target.value)})}>
+            {[15,30,60,90,180,300].map(n=><option key={n} value={n}>空闲 {n} 秒</option>)}
+          </select>
+        </div>
         <div className="flex items-center justify-between gap-2 px-5 py-3.5 text-[13px]">
           <span className="inline-flex items-center gap-2 text-text-2">
             <Bell className="h-3.5 w-3.5 text-text-3" strokeWidth={1.75} />

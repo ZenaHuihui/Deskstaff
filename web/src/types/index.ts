@@ -91,6 +91,8 @@ export interface HiringBrief {
 }
 
 export interface FirstRunPrefs {
+  proactiveEnabled?: boolean
+  proactiveSeconds?: number
   callName: string
   dndStart: string
   dndEnd: string

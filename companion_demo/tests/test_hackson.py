@@ -232,6 +232,46 @@ class HacksonTests(unittest.TestCase):
                 profile = request("PATCH", base + "/tasks/" + item["id"], dict(status="done"))[1]["profile"]
                 self.assertEqual(profile["traits_vector"]["conscientiousness"], target)
 
+    def test_idle_dialogue_only_commits_an_assistant_turn(self):
+        base = '/api/chief/dashboard'
+        request = self.app.request
+        traits = dict(openness=80, conscientiousness=85, extraversion=35,
+                      agreeableness=95, emotionalStability=90)
+        profile = request('POST', base+'/personas/sec_su_humor/hire', dict(
+            traits_vector=traits, preferences={'callName':'测试'}))[1]['profile']
+        body = dict(generation=profile['generation'])
+        route = base+'/proactive'
+        self.assertEqual(request('PATCH', base+'/preferences', {'proactiveSeconds':1})[0],400)
+        request('PATCH', base+'/preferences', {'proactiveEnabled':False})
+        self.assertTrue(request('POST', route, body)[1]['skipped'])
+        request('PATCH', base+'/preferences', {'proactiveEnabled':True})
+        draft = request('POST', route, body)[1]
+        self.assertIn('ticket', draft)
+        self.assertEqual(self.app.chief.list_messages('main'), [])
+        result = request('POST', route, dict(body, ticket=draft['ticket']))[1]
+        self.assertEqual(result['reply'], '蓝莓')
+        self.assertEqual(result['inference']['personality']['extraversion'],.35)
+        self.assertTrue(request('POST', route, dict(body,ticket=draft['ticket']))[1]['skipped'])
+        self.assertTrue(request('POST', route, body)[1]['skipped'])
+        rows = self.app.chief.list_messages('main')
+        self.assertEqual([row['role'] for row in rows],['assistant'])
+        self.assertEqual(rows[0]['meta']['channel'],'proactive')
+        self.assertEqual(request('GET',base+'/state')[1]['traits_vector'],traits)
+
+    def test_proactive_draft_expires_when_user_returns_and_history_is_recent(self):
+        request = self.app.request
+        base = '/api/chief/dashboard'
+        traits = dict(openness=75,conscientiousness=65,extraversion=55,agreeableness=55,emotionalStability=60)
+        profile = request('POST', base+'/personas/sec_su_humor/hire', dict(
+            traits_vector=traits, preferences={'callName':'测试'}))[1]['profile']
+        route = base+'/proactive'
+        body = dict(generation=profile['generation'])
+        draft = request('POST', route, body)[1]
+        for i in range(18):
+            self.app.chief._add_message('main','user', str(i), 'sec_su_humor')
+        self.assertTrue(request('POST', route, dict(body,ticket=draft['ticket']))[1]['skipped'])
+        self.assertEqual([m['content'] for m in self.app.chief.list_messages('main',limit=3)],['15','16','17'])
+
     def test_dashboard_hire_save_and_reset(self):
         base = "/api/chief/dashboard"
         traits = dict(openness=80, conscientiousness=85, extraversion=35,

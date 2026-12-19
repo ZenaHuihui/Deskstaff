@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -317,12 +318,57 @@ def record_chat(chief, event, message):
         return {}
 
 
+def _proactive(chief, body):
+    """Prepare a single invitation. Only a still-idle tab can commit the reply."""
+    with chief.lock:
+        state = _current(chief, body)
+        preferences = state.get("preferences") or {}
+        quiet = {"ok": True, "skipped": True}
+        if preferences.get("proactiveEnabled") is False:
+            return quiet
+        now = time.monotonic()
+        last = (chief.list_messages("main", limit=1) or [{}])[-1]
+        if last.get("meta", {}).get("channel") == "proactive":
+            return quiet
+        key = (state["generation"], state["version"], last.get("id"))
+        if "ticket" in body:
+            draft = getattr(chief, "_idle_draft", None)
+            if not draft or draft["ticket"] != body["ticket"] or draft["key"] != key or now > draft["expires"]:
+                return quiet
+            chief._idle_draft = None
+            chief._add_message("main", "assistant", draft["reply"], state["staff_id"], meta={"channel":"proactive"})
+            return {"ok": True, "reply": draft["reply"], "inference": draft["inference"]}
+        delay = preferences.get("proactiveSeconds", 90)
+        if delay not in (15, 30, 60, 90, 180, 300):
+            delay = 90
+        if getattr(chief, "_idle_generating", False) or now < getattr(chief, "_idle_next", 0):
+            return quiet
+        chief._idle_generating = True
+        chief._idle_next = now + delay
+        chief._idle_draft = None
+        session = chief._get_session("main")
+    try:
+        instruction = ("现在由你主动开启交流。结合最近的对话，用一句简短自然的中文发起一个新话题或关心一下对方。"
+                       "没有上下文时可以分享一个生活小趣闻。不要催促、责问、假装感知用户状态或复述指令。只输出要说的话。")
+        reply, info = chief._generate_chat(session, state["staff_id"], instruction, [],
+                                           personality=vector(state["traits_vector"]))
+        ticket = uuid.uuid4().hex
+        with chief.lock:
+            chief._idle_draft = dict(ticket=ticket, key=key, expires=time.monotonic()+20, reply=reply, inference=info)
+        return {"ok": True, "ticket": ticket}
+    finally:
+        with chief.lock:
+            chief._idle_generating = False
+
+
 def handle(chief, method, path, query, body):
     if method == "GET" and path == "/state":
         with chief.lock:
             state = _profile(chief)
             return {**{k: v for k, v in state.items() if k not in ("seen", "counters")},
                     "onboarded": bool(state.get("onboarded"))}
+    if path == "/proactive" and method == "POST":
+        return _proactive(chief, body)
     if path == "/interaction" and method == "POST":
         return interact(chief, body)
     if path == "/adaptation" and method == "PATCH":
@@ -348,6 +394,10 @@ def handle(chief, method, path, query, body):
             chief._emit("dashboard.reset", {})
             return {"ok": True}
     if method == "PATCH" and path == "/preferences":
+        if "proactiveEnabled" in body and type(body["proactiveEnabled"]) is not bool:
+            raise ValueError("主动对话开关需要布尔值")
+        if "proactiveSeconds" in body and body["proactiveSeconds"] not in (15, 30, 60, 90, 180, 300):
+            raise ValueError("请选择有效的主动对话间隔")
         with chief.lock:
             state = _read(chief, "state", {})
             state["preferences"] = {**(state.get("preferences") or {}), **body}

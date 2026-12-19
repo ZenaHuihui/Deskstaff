@@ -66,3 +66,25 @@ test('both uncropped images reach one JPEG, and either can operate independently
   assert.equal(composeVision(canvas,null,screen,true,false).source,'screen')
   assert.equal(composeVision(canvas,{...camera, readyState:0},null,true,false),undefined)
 })
+
+import {IdleGate,quietTime} from '../src/lib/idle.ts'
+
+test('one check-in per unanswered turn, timers reset on activity and voice rearms it',()=>{
+  const gate=new IdleGate()
+  gate.activity(1000)
+  assert.equal(gate.due(90999,90),false)
+  assert.equal(gate.due(91000,90),true)
+  const pending=gate.claim(91000)
+  gate.activity(92000)
+  assert.notEqual(pending,gate.revision)
+  assert.equal(gate.due(400000,90),false)
+  gate.activity(410000,true)
+  assert.equal(gate.due(425000,15),true)
+})
+
+test('quiet hours cover midnight, equal limits disable and the end is exclusive',()=>{
+  for(const clock of ['23:00','22:30','00:00','07:59']) assert(quietTime(clock,'22:30','08:00'))
+  for(const clock of ['08:00','18:30']) assert(!quietTime(clock,'22:30','08:00'))
+  assert(quietTime('12:20','12:00','14:00'))
+  assert(!quietTime('12:20','12:00','12:00'))
+})

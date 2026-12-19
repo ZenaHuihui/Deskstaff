@@ -590,7 +590,7 @@ class ChiefBase:
         session = self._resolve_session(session_id)
         with self.lock:
             rows = self.conn.execute(
-                "SELECT * FROM chief_messages WHERE session_id=? ORDER BY id ASC LIMIT ?",
+                "SELECT * FROM (SELECT * FROM chief_messages WHERE session_id=? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
                 (session["id"], max(1, min(500, int(limit)))),
             ).fetchall()
         return [self._message_public(dict(row)) for row in rows]

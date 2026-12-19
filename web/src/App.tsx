@@ -1,3 +1,4 @@
+import { startProactive } from './lib/proactive'
 import { useEffect, useState } from 'react'
 import { AnimatePresence, motion, MotionConfig } from 'framer-motion'
 import { useAppStore } from './stores/appStore'
@@ -39,6 +40,7 @@ export default function App() {
   const refreshMetrics = useAppStore((s) => s.refreshMetrics)
   const hydrateBootstrap = useAppStore((s) => s.hydrateBootstrap)
 
+  useEffect(startProactive, [])
   const [connection, setConnection] = useState(0)
   const health = useAppStore(s => s.health)
   useEffect(() => {

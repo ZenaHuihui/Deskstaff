@@ -1,5 +1,6 @@
 import { LiveUplink, type Block, type VisionSource } from './liveUplink'
 import { composeVision, type Picture } from './liveVision'
+import { idle } from './idle'
 import { api } from './api'
 import { SpeechBoundary, Utterance, withFacts } from './speech'
 import { encodeIma, decodeIma } from './ima'
@@ -167,6 +168,26 @@ class PerceptionManager {
     }
   }
 
+  canInitiate() {
+    return !!this.ws && this.ws.readyState===WebSocket.OPEN && !this.boundary.speaking &&
+      !this.voiced && !this.extra && !this.spokenId && this.uplink.queued===0 &&
+      !!this.audioCtx && this.audioCtx.currentTime >= this.playAt
+  }
+
+  initiate() {
+    if (!this.canInitiate() || !this.ws || this.uplink.inflight>=2 || this.ws.bufferedAmount>12000) return false
+    const text='现在由你主动发起聊天。结合刚才的话题，用一句中文自然地关心对方或分享一件趣事。不要催促或复述指令，直接开口。'
+    // An internal turn on the existing connection. Never pass this through
+    // supplement/ASR, memory extraction, or user-driven personality learning.
+    const audio = this.compressed ? {silence:true} : {pcm:btoa('\x00'.repeat(32000))}
+    const block: Block = {speech:false, final:true, ready:true, deadline:0, text,
+      audio:{op:'push',...audio,user_speaking:false}}
+    this.waitingForInput = false
+    this.uplink.add(block)
+    this.drain(this.ws)
+    return true
+  }
+
   supplement(text: string, screenshot = false) {
     if (usePerceptionStore.getState().pausedAll || !usePerceptionStore.getState().wsConnected || this.extra || text.length > 512) return false
     if (screenshot) {
@@ -312,6 +333,7 @@ class PerceptionManager {
       const frame = this.samples.subarray(this.filled - 320, this.filled)
       this.boundary.observe(frame)
       this.voiced ||= this.boundary.speaking
+      if (this.boundary.speaking) idle.activity(Date.now(), true)
       const profile = useAppStore.getState().profile
       if (this.captureGeneration !== (profile?.generation || '')) {
         this.utterance = new Utterance()

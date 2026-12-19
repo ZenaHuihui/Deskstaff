@@ -107,6 +107,12 @@ export const api = {
     return res?.profile
   },
 
+  async proactive(generation: string, ticket?: string) {
+    return request<{ticket?:string; reply?:string; inference?:{injection_steps?:number}}>('/api/proactive', {
+      method:'POST',body:JSON.stringify({generation,ticket}),
+    },20000)
+  },
+
   async interact(generation: string, kind: 'voice'|'supplement'|'complete'|'interrupt', value = '') {
     return request<{
       profile: AdaptiveProfile
