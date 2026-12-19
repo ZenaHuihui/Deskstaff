@@ -176,12 +176,12 @@ class PerceptionManager {
 
   initiate() {
     if (!this.canInitiate() || !this.ws || this.uplink.inflight>=2 || this.ws.bufferedAmount>12000) return false
-    const text='现在由你主动发起聊天。结合刚才的话题，用一句中文自然地关心对方或分享一件趣事。不要催促或复述指令，直接开口。'
+    const text='请用一句话问问我今天过得怎么样？'
     // An internal turn on the existing connection. Never pass this through
     // supplement/ASR, memory extraction, or user-driven personality learning.
     const audio = this.compressed ? {silence:true} : {pcm:btoa('\x00'.repeat(32000))}
     const block: Block = {speech:false, final:true, ready:true, deadline:0, text,
-      audio:{op:'push',...audio,user_speaking:false}}
+      audio:{op:'push',...audio,user_speaking:false,initiate:true}}
     this.waitingForInput = false
     this.uplink.add(block)
     this.drain(this.ws)

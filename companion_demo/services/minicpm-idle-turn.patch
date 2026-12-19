@@ -1,0 +1,39 @@
+--- a/server.py
++++ b/server.py
+@@ -173,8 +173,12 @@
+                 speaking=obj.get('user_speaking',False)
+                 if type(speaking) is not bool or (speaking and not continuous):
+                     raise ValueError('user_speaking requires continuous duplex and a boolean')
++                initiate = obj.get('initiate', False)
++                if type(initiate) is not bool or (initiate and
++                        (not continuous or speaking or not text or audio is None or audio.any())):
++                    raise ValueError('initiate needs a silent continuous block and text')
+                 monitor.input(text,frame is not None,audio is not None)
+-                txt,wav,listen,end=engine.push(frame,audio,text,user_speaking=speaking)
++                txt,wav,listen,end=engine.push(frame,audio,text,user_speaking=speaking,initiate=initiate)
+                 if not cancel.is_set():
+                     telemetry=dict(slides=engine.slides,cache_tokens=engine.duplex.decoder.get_cache_length()) if continuous else {}
+                     elapsed=ms(t)
+--- a/runtime.py
++++ b/runtime.py
+@@ -353,7 +353,7 @@
+             omni_mode=True, max_slice_nums=1, use_tts_template=self.mode=="voice")
+
+     @torch.inference_mode()
+-    def push(self, frame=None, audio=None, text="", *, user_speaking=False):
++    def push(self, frame=None, audio=None, text="", *, user_speaking=False, initiate=False):
+         if frame is None and audio is None and not text:
+             raise ValueError("empty input")
+         if audio is not None and (audio.dtype != np.float32 or audio.shape != (16000,)):
+@@ -373,6 +373,11 @@
+                 # listen branch for this one step, never interrupt an active TTS.
+                 d = self.duplex
+                 hold = bool(user_speaking and d.current_turn_ended and not text)
++                # Only the first explicit listen/speak decision belongs to
++                # the idle scheduler. All words and audio stay model-generated.
++                if initiate and not hold and d.current_turn_ended and d.ls_mode == 'explicit':
++                    d.pending_logits = d.pending_logits.clone()
++                    d.pending_logits[..., d.speak_token_id] = torch.inf
+                 prev = d.force_listen_count
+                 try:
+                     if hold:
