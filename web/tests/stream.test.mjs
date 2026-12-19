@@ -62,7 +62,46 @@ test('voice hints survive short pauses and release on a sentence boundary', () =
   assert.equal(boundary.speaking, true)
   assert.equal(boundary.endOfPhrase(5760), false)
   for (let i=0;i<6;i++) boundary.observe(quiet)
-  assert.equal(boundary.speaking, false)
-  assert.equal(boundary.endOfPhrase(7680), true)
+  assert.equal(boundary.speaking, true)
   assert.equal(boundary.endOfPhrase(7680), false)
+  for (let i=0;i<7;i++) boundary.observe(quiet)
+  assert.equal(boundary.endOfPhrase(9920), true)
+  assert.equal(boundary.endOfPhrase(7680), false)
+})
+
+import {Utterance, withFacts} from '../src/lib/speech.ts'
+
+test('utterances drop silence, include short pre-roll and reset after delivery', () => {
+  const buffer = new Utterance()
+  const quiet = new Int16Array(320)
+  const voiced = new Int16Array(320).fill(1280)
+  for (let i=0;i<100;i++) buffer.observe(quiet,false)
+  assert.equal(buffer.take(),'')
+  for (let i=0;i<40;i++) buffer.observe(quiet,false)
+  buffer.observe(voiced,true)
+  const bytes = Buffer.from(buffer.take(),'base64')
+  assert.equal(bytes.length, 3520*2)
+  assert.equal(bytes.readInt16LE(bytes.length-2),1280)
+  assert.equal(buffer.take(),'')
+  for (let i=0;i<1200;i++) buffer.observe(voiced,true)
+  assert(buffer.full)
+  assert.equal(buffer.take().length,1024000)
+})
+
+test('call facts preserve the user question within the engine limit', () => {
+  assert.equal(withFacts('你好',[]),'你好')
+  const question = '窗台上是什么？'
+  const msg = withFacts(question,['盆栽'.repeat(600)])
+  assert.equal(msg.length,512)
+  assert(msg.endsWith(question))
+  assert.equal(withFacts('问'.repeat(512),['私有记忆']), '问'.repeat(512))
+  assert(withFacts('', ['喝豆浆']).includes('喝豆浆'))
+})
+
+test('only include the current transcript when grounding a spoken question', () => {
+  const spoken = '我早上喝什么？'
+  assert.equal(withFacts('', [], spoken), '')
+  assert(withFacts('', ['我早上喝豆浆'], spoken).endsWith(spoken))
+  assert(withFacts('用户补充的问题', ['我早上喝豆浆'], spoken).endsWith('用户补充的问题'))
+  assert.equal(withFacts('', ['我早上喝豆浆'], '问'.repeat(512)), '')
 })

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   BuiltinSkin,
+  AdaptiveProfile,
   FirstRunPrefs,
   HealthInfo,
   HiringBrief,
@@ -14,6 +15,10 @@ import { api } from '../lib/api'
 import { getPersonaById } from '../data/resumes'
 
 interface AppState {
+  profile: AdaptiveProfile | null
+  acceptProfile: (profile: AdaptiveProfile) => void
+  setAdaptation: (key: 'learning' | 'call_memory', enabled: boolean) => Promise<void>
+  behavior: (kind: 'interrupt' | 'complete') => Promise<void>
   stage: OnboardingStage
   brief: HiringBrief
   hiredPersona: Persona | null
@@ -128,6 +133,30 @@ const initialPersisted = loadPersistedSession()
 
 export const useAppStore = create<AppState>((set, get) => ({
   stage: initialPersisted.stage,
+  profile: null,
+  acceptProfile: profile => {
+    const {hiredPersona, profile: before} = get()
+    if (!hiredPersona || profile.staff_id !== hiredPersona.id || (before && before.version >= profile.version)) return
+    const updated = {...hiredPersona, traits:profile.traits_vector}
+    persistHired(updated, get().stage)
+    set({hiredPersona:updated, profile})
+    if (before?.generation === profile.generation && profile.changes.length) {
+      get().pushToast({message:'人格已调整 · ' + profile.changes[0].reason})
+    }
+  },
+  setAdaptation: async (key, enabled) => {
+    const current = get().profile
+    if (!current) return
+    const profile = await api.adaptation(current.generation, {[key]:enabled})
+    if (profile) get().acceptProfile(profile)
+    else get().pushToast({message:'设置未保存，请刷新后重试',variant:'warn'})
+  },
+  behavior: async kind => {
+    const current = get().profile
+    if (!current?.learning) return
+    const result = await api.interact(current.generation, kind)
+    if (result && current.generation === get().profile?.generation) get().acceptProfile(result.profile)
+  },
   brief: {
     title: '个人桌面智能体秘书',
     styles: ['严谨高效', '幽默松弛'],
@@ -192,13 +221,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   setToneMode: (mode) => set({ toneMode: mode }),
   updateHiredTraits: async (traits) => {
     const current = get().hiredPersona
-    if (!current || !await api.updatePersonaTraits(current.id, traits)) {
+    const profile = current && await api.updatePersonaTraits(current.id, traits)
+    if (!current || !profile) {
       get().pushToast({message: '人格保存失败，请检查后端', variant: 'warn'})
       return false
     }
     const updated: Persona = { ...current, traits }
     persistHired(updated, get().stage)
-    set({ hiredPersona: updated })
+    set({ hiredPersona: updated, profile })
     return true
   },
   markRejected: (id) =>
@@ -212,7 +242,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   completeFirstRun: async (prefs) => {
     const persona = get().hiredPersona
-    if (!persona || !(await api.hirePersona(persona, get().brief, prefs)).ok) {
+    const result = persona && await api.hirePersona(persona, get().brief, prefs)
+    if (!persona || !result?.profile) {
       get().pushToast({message:'未能保存录用信息，请检查后端',variant:'warn'})
       return
     }
@@ -222,7 +253,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       // ignore
     }
     persistHired(persona, 'ready')
-    set({ prefs, stage: 'ready', route: 'home', dashboardVisible: true })
+    set({ prefs, profile:result.profile, stage: 'ready', route: 'home', dashboardVisible: true })
     get().pushToast({
       message: `已保存人格向量 · 工作台已就绪`,
       variant: 'success',
@@ -231,12 +262,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   switchPersonaDirect: async (persona) => {
-    if (!(await api.hirePersona(persona, get().brief, get().prefs)).ok) {
+    const result = await api.hirePersona(persona, get().brief, get().prefs)
+    if (!result.profile) {
       get().pushToast({message:'切换失败，请检查后端',variant:'warn'})
       return
     }
     persistHired(persona, 'ready')
-    set({ hiredPersona: persona, toneMode: 'default' })
+    set({ hiredPersona: persona, profile:result.profile, toneMode: 'default' })
     get().pushToast({
       message: `已切换为「${persona.name}」（${persona.mbti}）`,
       variant: 'success',
@@ -253,6 +285,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       stage: 'intro',
       hiredPersona: null,
+      profile: null,
       dashboardVisible: true,
       route: 'home',
       toneMode: 'default',
@@ -265,7 +298,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!remote.onboarded || !remote.staff_id) {
       if (get().stage === 'ready') {
         persistHired(null, 'intro')
-        set({stage:'intro', hiredPersona:null})
+        set({stage:'intro', hiredPersona:null, profile:null})
       }
       return
     }
@@ -278,6 +311,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({
       stage: 'ready',
       hiredPersona: hydrated,
+      profile:remote.generation ? remote as AdaptiveProfile : null,
       prefs: remote.preferences ? { ...s.prefs, ...remote.preferences } : s.prefs,
     }))
   },

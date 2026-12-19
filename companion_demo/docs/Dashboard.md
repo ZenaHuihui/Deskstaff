@@ -1,5 +1,7 @@
 # 工作台 API 与真机验收
 
+首次运行请先完成 [本机语音转写与人格演化配置](Adaptation.md)。
+
 [启动步骤](../../README.md) · [React 操作说明](../../web/README.md) · [推理服务与 RAG](N1X.md)
 
 ## 请求路径
@@ -59,7 +61,7 @@
 {"op":"cancel"}
 ```
 
-`ready.codec=ima4` 时使用无头 IMA ADPCM，块内先高半字节，块间预测值、索引清零，每秒输入为 8000 字节。PCM16 模式使用 `pcm` 字段，小端序，每秒输入为 32000 字节。两者都需 Base64 编码。连续通话直达推理进程，补充文字只进入当次通话上下文，音视频不自动转录入库或触发 RAG。需要可查的历史记录时，结束通话后在主会话发送文字。
+`ready.codec=ima4` 时使用无头 IMA ADPCM，块内先高半字节，块间预测值、索引清零，每秒输入为 8000 字节。PCM16 模式使用 `pcm` 字段，小端序，每秒输入为 32000 字节。两者都需 Base64 编码。工作台另外将用户语音分段在本机转写，按设置提取事实、检索记忆并更新人格。
 
 ## 复测
 
@@ -67,7 +69,7 @@
 
 ```bash
 cd companion_demo
-python3 run_chief.py --config config/chief.n1x.json --db "$(mktemp -d)/check.db" --port 8789 --no-browser
+data/asr-venv/bin/python run_chief.py --config config/chief.n1x.json --db "$(mktemp -d)/check.db" --port 8789 --no-browser
 ```
 
 ```bash

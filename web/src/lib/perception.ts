@@ -1,4 +1,5 @@
-import { SpeechBoundary } from './speech'
+import { api } from './api'
+import { SpeechBoundary, Utterance, withFacts } from './speech'
 import { encodeIma, decodeIma } from './ima'
 import { usePerceptionStore } from '../stores/perceptionStore'
 import { formatTime } from './utils'
@@ -26,6 +27,11 @@ class PerceptionManager {
   private audioProcessor: ScriptProcessorNode | null = null
 
   private ws: WebSocket | null = null
+  private utterance = new Utterance()
+  private captureGeneration = ''
+  private delivery = Promise.resolve()
+  private warned = false
+  private sentProfile = ''
   private boundary = new SpeechBoundary()
   private connectingAudio: Int16Array[] = []
   private samples = new Int16Array(16000)
@@ -67,6 +73,7 @@ class PerceptionManager {
     socket.onopen = () => {
       const persona = useAppStore.getState().hiredPersona
       if (this.ws !== socket || !persona) return fail('请先选择角色')
+      this.sentProfile = JSON.stringify(toPersonality(persona.traits))
       socket.send(JSON.stringify({op:'start',mode:'duplex',continuous:true,codec:'ima4',personality:toPersonality(persona.traits)}))
     }
     socket.onclose = () => fail('通话连接已关闭，请重新开启语音')
@@ -86,6 +93,7 @@ class PerceptionManager {
         pet.setState('listening')
         const traits = useAppStore.getState().hiredPersona?.traits
         if (traits && Object.entries(toPersonality(traits)).some(([key, value]) => e.personality?.[key] !== value)) {
+          this.sentProfile = ''
           this.updateProfile(traits)
         }
       }
@@ -126,8 +134,12 @@ class PerceptionManager {
   }
 
   updateProfile(traits: PersonaTraitsVector) {
-    if (this.ws?.readyState === WebSocket.OPEN && usePerceptionStore.getState().wsConnected)
-      this.ws.send(JSON.stringify({op:'set_personality',personality:toPersonality(traits)}))
+    const personality = toPersonality(traits)
+    const signature = JSON.stringify(personality)
+    if (this.ws?.readyState === WebSocket.OPEN && usePerceptionStore.getState().wsConnected && signature !== this.sentProfile) {
+      this.ws.send(JSON.stringify({op:'set_personality',personality}))
+      this.sentProfile = signature
+    }
   }
 
   supplement(text: string, screenshot = false) {
@@ -135,6 +147,73 @@ class PerceptionManager {
     if (screenshot) this.screenshotUrl = usePerceptionStore.getState().screen.previewUrl || ''
     this.extra = text
     return true
+  }
+
+  private async enrich(socket: WebSocket, kind: 'voice'|'supplement', value: string) {
+    const empty = {facts: [] as string[], transcript: ''}
+    const app = useAppStore.getState()
+    const profile = app.profile
+    if (!profile || !(profile.learning || profile.call_memory) || !value) return empty
+    const result = await api.interact(profile.generation, kind, value)
+    const latest = useAppStore.getState().profile
+    if (latest?.generation !== profile.generation) return empty
+    if (!result) {
+      if (!this.warned && this.ws === socket) {
+        app.pushToast({message:'通话仍在继续，转写或记忆服务未就绪', variant:'warn'})
+        this.warned = true
+      }
+      return empty
+    }
+    app.acceptProfile(result.profile)
+    if (this.ws !== socket) return empty
+    if (result.retrieval === 'local' && !result.hits?.length && !this.warned) {
+      app.pushToast({message:'向量检索超时或繁忙，本地未匹配到记忆', variant:'warn'})
+      this.warned = true
+    }
+    if (result.warning) app.pushToast({message:result.warning, variant:'warn'})
+    if (result.transcript) {
+      useSessionStore.getState().appendMessage({role:'user', content:result.transcript})
+    }
+    if (result.saved) app.pushToast({message:'已记入长期记忆，可在记忆页核对'})
+    if (latest && result.profile.version > latest.version) this.updateProfile(result.profile.traits_vector)
+    return {facts: result.hits?.map(hit => hit.content) || [], transcript: result.transcript || ''}
+  }
+
+  private enqueue(socket: WebSocket, payload: Record<string,unknown>, text: string, phrase: string) {
+    const generation = useAppStore.getState().profile?.generation
+    const lookups: Promise<{facts:string[], transcript:string}>[] = []
+    if (text) lookups.push(this.enrich(socket, 'supplement', text))
+    if (phrase) lookups.push(this.enrich(socket, 'voice', phrase))
+    this.pending++
+    // Preserve WS block order. A slow ASR or embedding service cannot hold
+    // audio indefinitely. Never apply late facts to the next utterance.
+    this.delivery = this.delivery.then(async () => {
+      let facts: string[] = []
+      let transcript = ''
+      if (lookups.length) {
+        let timer = 0
+        const timeout = new Promise<null>(resolve => { timer = window.setTimeout(() => resolve(null), 1400) })
+        const result = await Promise.race([Promise.all(lookups), timeout])
+        window.clearTimeout(timer)
+        if (result && generation === useAppStore.getState().profile?.generation) {
+          facts = [...new Set(result.flatMap(item => item.facts))]
+          transcript = result.find(item => item.transcript)?.transcript || ''
+        }
+      }
+      if (socket !== this.ws || socket.readyState !== WebSocket.OPEN) return
+      if (usePerceptionStore.getState().pausedAll) {
+        this.pending--
+        return
+      }
+      const extra = withFacts(text, facts, transcript)
+      socket.send(JSON.stringify({...payload,text:extra}))
+      if (extra !== text) useAppStore.getState().pushToast({message:'本轮已附带长期记忆'})
+    }).catch(() => {
+      if (this.ws === socket) {
+        this.pending = Math.max(0, this.pending - 1)
+        useAppStore.getState().pushToast({message:'本段音频发送失败',variant:'warn'})
+      }
+    })
   }
 
   private feed(pcm: Int16Array) {
@@ -154,24 +233,32 @@ class PerceptionManager {
       this.filled += count
       pos += count
       if (this.filled % 320) continue
-      this.boundary.observe(this.samples.subarray(this.filled - 320, this.filled))
-      const release = this.pending < 2 && this.boundary.endOfPhrase(this.filled)
+      const frame = this.samples.subarray(this.filled - 320, this.filled)
+      this.boundary.observe(frame)
+      const profile = useAppStore.getState().profile
+      if (this.captureGeneration !== (profile?.generation || '')) {
+        this.utterance = new Utterance()
+        this.captureGeneration = profile?.generation || ''
+      }
+      if (profile?.call_memory || profile?.learning) this.utterance.observe(frame, this.boundary.speaking)
+      const release = this.utterance.full || this.boundary.endOfPhrase(this.filled)
+      const phrase = release ? this.utterance.take() : ''
       if (this.filled < 16000 && !release && !(this.extra && this.pending < 2)) continue
       this.samples.fill(0, this.filled)
       this.filled = 0
       if (this.pending >= 3 || this.ws.bufferedAmount > 300000) {
+        if (phrase) void this.enrich(this.ws, 'voice', phrase)
         s.patchMic({lastError:'推理积压，已跳过一段声音'})
         continue
       }
       const raw = this.compressed ? encodeIma(this.samples) : new Uint8Array(this.samples.buffer)
       const image = this.screenshotUrl || (s.screen.active && s.screen.previewUrl) || (s.camera.active && s.camera.previewUrl)
-      const payload = JSON.stringify({op:'push', [this.compressed ? 'adpcm' : 'pcm']:btoa(String.fromCharCode(...raw)),
+      const payload = {op:'push', [this.compressed ? 'adpcm' : 'pcm']:btoa(String.fromCharCode(...raw)),
         user_speaking: !this.extra && this.boundary.speaking,
-        jpeg:image ? image.split(',')[1] : undefined, text:this.extra})
+        jpeg:image ? image.split(',')[1] : undefined}
+      this.enqueue(this.ws, payload, this.extra, phrase)
       this.extra = this.screenshotUrl = ''
-      this.ws.send(payload)
-      this.pending++
-      sent += payload.length
+      sent += JSON.stringify(payload).length
     }
     return sent
   }
@@ -470,7 +557,18 @@ class PerceptionManager {
     }
   }
 
+  clearAudioBuffer() {
+    this.utterance = new Utterance()
+    this.boundary = new SpeechBoundary()
+    this.filled = 0
+    this.connectingAudio = []
+  }
+
   disableMic() {
+    if (this.ws && usePerceptionStore.getState().wsConnected && !usePerceptionStore.getState().pausedAll) {
+      const tail = this.utterance.take()
+      if (tail.length >= 8600) void this.enrich(this.ws, 'voice', tail)
+    }
     this.audioProcessor?.disconnect()
     this.audioSource?.disconnect()
     this.audioCtx?.close().catch(() => {})
@@ -501,6 +599,10 @@ class PerceptionManager {
     if (s.mic.active) return
     const socket = this.ws
     this.ws = null
+    this.delivery = Promise.resolve()
+    this.sentProfile = ''
+    this.warned = false
+    this.utterance = new Utterance()
     this.boundary = new SpeechBoundary()
     this.connectingAudio = []
     this.compressed = false

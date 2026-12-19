@@ -1,4 +1,4 @@
-import type { PersonaTraitsVector } from '../types'
+import type { AdaptiveProfile, PersonaTraitsVector } from '../types'
 
 export function toPersonality(t: PersonaTraitsVector) {
   return {
@@ -12,6 +12,7 @@ export function toPersonality(t: PersonaTraitsVector) {
 
 interface Completion {
   event: 'done'
+  profile?: AdaptiveProfile
   reply: string
   memories?: {id: number; content: string}[]
   memory_warning?: string
@@ -21,11 +22,12 @@ interface Completion {
 
 export async function streamChat(
   message: string, traits: PersonaTraitsVector, signal: AbortSignal,
-  delta: (text: string) => void, task = false, image?: string,
+  delta: (text: string) => void, task = false, image?: string, generation?: string,
 ): Promise<Completion> {
   const response = await fetch('/api/chief/chat/stream', {
     method: 'POST', headers: {'Content-Type':'application/json'}, signal,
-    body: JSON.stringify({message, personality: toPersonality(traits), force_channel: task ? 'task' : 'chat', image}),
+    body: JSON.stringify({message, interaction:generation ? {generation, event_id:crypto.randomUUID()} : undefined,
+      personality: toPersonality(traits), force_channel: task ? 'task' : 'chat', image}),
   })
   if (!response.ok || !response.body) {
     const err = await response.json().catch(() => null)

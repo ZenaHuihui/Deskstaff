@@ -16,18 +16,21 @@ const TRAIT_META: Array<{ key: keyof PersonaTraitsVector; label: string; low: st
 ]
 
 export function PersonalityPage() {
+  const profile = useAppStore(s => s.profile)
+  const setAdaptation = useAppStore(s => s.setAdaptation)
   const hired = useAppStore((s) => s.hiredPersona)
   const setToneMode = useAppStore((s) => s.setToneMode)
   const updateHiredTraits = useAppStore((s) => s.updateHiredTraits)
   const resetToOnboarding = useAppStore((s) => s.resetToOnboarding)
   const pushToast = useAppStore((s) => s.pushToast)
 
+  const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<PersonaTraitsVector | null>(hired ? { ...hired.traits } : null)
   const [fireConfirmOpen, setFireConfirmOpen] = useState(false)
 
   useEffect(() => {
-    if (hired) setDraft({ ...hired.traits })
-  }, [hired?.id])
+    if (hired && !editing) setDraft({ ...hired.traits })
+  }, [hired, editing])
 
   if (!hired || !draft) return null
 
@@ -36,12 +39,14 @@ export function PersonalityPage() {
 
   const saveTraits = async () => {
     if (!await updateHiredTraits(draft)) return
+    setEditing(false)
     pushToast({ message: '人格已保存，通话中的生效状态以推理回执为准', variant: 'success' })
   }
 
   const resetDefaults = async () => {
     setDraft({ ...baseTraits })
     if (!await updateHiredTraits({ ...baseTraits })) return
+    setEditing(false)
     setToneMode('default')
     pushToast({ message: '已恢复初始性格' })
   }
@@ -116,7 +121,7 @@ export function PersonalityPage() {
         <div className="space-y-4">
           {TRAIT_META.map((item) => {
             const val = draft[item.key]
-            const delta = val - baseTraits[item.key]
+            const delta = val - (profile?.baseline || baseTraits)[item.key]
             return (
               <div key={item.key} className="space-y-1.5">
                 <div className="flex items-center justify-between text-[13px]">
@@ -144,11 +149,11 @@ export function PersonalityPage() {
                   min={0}
                   max={100}
                   value={val}
-                  onChange={(e) =>
-                    setDraft((prev) =>
-                      prev ? { ...prev, [item.key]: Number(e.target.value) } : prev,
-                    )
-                  }
+                  onChange={(e) => {
+                    const next = Number(e.target.value)
+                    setEditing(true)
+                    setDraft(prev => prev ? { ...prev, [item.key]: next } : prev)
+                  }}
                   className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/[0.08] accent-[#6C5CE7]"
                 />
               </div>
@@ -156,6 +161,39 @@ export function PersonalityPage() {
           })}
         </div>
       </section>
+
+      {profile && (
+        <section className="card space-y-4 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-[14px] font-semibold text-text-1">人格演化与通话记忆</h3>
+            <div className="flex flex-wrap gap-3">
+              {(['learning','call_memory'] as const).map(key => (
+                <label key={key} className="flex cursor-pointer items-center gap-2 text-[13px] text-text-2">
+                  <input type="checkbox" checked={profile[key]} className="accent-[#6C5CE7]"
+                    onChange={e => setAdaptation(key,e.target.checked)} />
+                  {key === 'learning' ? '自动演化' : '通话长期记忆'}
+                </label>
+              ))}
+            </div>
+          </div>
+          <p className="text-[12px] leading-5 text-text-2">
+            对话中的偏好和重复操作会调整五维向量。手动保存会重设基准，滑杆旁显示相对基准的变化，每维最多自动偏移 15 分。
+            通话中任一开关开启时，Mac 会在本地转写你的声音，不保存录音。记忆可在记忆页管理。
+          </p>
+          {profile.changes.length === 0 && <p className="text-[12px] text-text-3">尚无自动调整记录</p>}
+          {profile.changes.map((change, i) => (
+            <div key={i} className="flex flex-wrap justify-between gap-2 border-t border-border pt-3 text-[12px]">
+              <span className="text-text-2">{change.time.replace('T',' ').slice(5,16)} · {
+                ({voice:'语音偏好', supplement:'通话补充', chat:'文字偏好', interrupt:'多次打断', complete:'完成任务'} as Record<string,string>)[change.kind]
+              }</span>
+              <span className="text-accent">{TRAIT_META.filter(t => change.delta[t.key]).map(t => {
+                const delta = change.delta[t.key]!
+                return t.label + (delta > 0 ? ' +' : ' ') + delta
+              }).join(' · ')}</span>
+            </div>
+          ))}
+        </section>
+      )}
 
       <ConfirmModal
         open={fireConfirmOpen}

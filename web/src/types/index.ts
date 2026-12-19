@@ -246,3 +246,19 @@ export interface BackendPermissionsResponse {
   platform: string
   permissions: Record<OsPermissionChannel, OsPermissionEntry>
 }
+
+export interface AdaptiveProfile {
+  staff_id: string
+  generation: string
+  version: number
+  traits_vector: PersonaTraitsVector
+  baseline: PersonaTraitsVector
+  learning: boolean
+  call_memory: boolean
+  changes: Array<{
+    time: string
+    kind: string
+    delta: Partial<PersonaTraitsVector>
+    reason: string
+  }>
+}

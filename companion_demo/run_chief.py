@@ -70,6 +70,9 @@ def main():
 
     host = config["server"].get("host", "127.0.0.1")
     port = int(config["server"].get("port", 8765))
+    if config["model"]["provider"] == "hackson":
+        from companion.call_asr import prewarm
+        threading.Thread(target=prewarm, name="call-asr", daemon=True).start()
     demo_agent = DemoResearchAgent()
     try:
         httpd = create_server(legacy, host=host, port=port, verbose=args.verbose, chief=chief, demo_agent=demo_agent)

@@ -1,4 +1,5 @@
 import type {
+  AdaptiveProfile,
   AuditRecord,
   BackendPermissionsResponse,
   ChatMessage,
@@ -58,7 +59,7 @@ export const api = {
     persona: Persona,
     brief: HiringBrief,
     prefs?: FirstRunPrefs,
-  ): Promise<{ ok: boolean; mode: 'live' | 'offline'; staff_id: string }> {
+  ): Promise<{ ok: boolean; mode: 'live' | 'offline'; staff_id: string; profile?: AdaptiveProfile }> {
     const payload = {
       staff_id: persona.id,
       name: persona.name,
@@ -66,13 +67,13 @@ export const api = {
       hiring_brief: brief,
       preferences: prefs || null,
     }
-    const res = await request<{ ok?: boolean; staff_id?: string }>(
+    const res = await request<{ ok?: boolean; staff_id?: string; profile: AdaptiveProfile }>(
       `/api/personas/${encodeURIComponent(persona.id)}/hire`,
       { method: 'POST', body: JSON.stringify(payload) },
       8000,
     )
     if (res?.ok) {
-      return { ok: true, mode: 'live', staff_id: res.staff_id || persona.id }
+      return { ok: true, mode: 'live', staff_id: res.staff_id || persona.id, profile: res.profile }
     }
     return { ok: false, mode: 'offline', staff_id: persona.id }
   },
@@ -85,12 +86,34 @@ export const api = {
   async updatePersonaTraits(
     personaId: string,
     traits: Persona['traits'],
-  ): Promise<boolean> {
-    const res = await request<{ ok?: boolean }>(
+  ): Promise<AdaptiveProfile | null> {
+    const res = await request<{ profile: AdaptiveProfile }>(
       `/api/personas/${encodeURIComponent(personaId)}/traits`,
       { method: 'PATCH', body: JSON.stringify({ traits_vector: traits }) },
     )
-    return !!res?.ok
+    return res?.profile ?? null
+  },
+
+  async adaptation(generation: string, settings: Partial<Pick<AdaptiveProfile,'learning'|'call_memory'>>) {
+    const res = await request<{profile:AdaptiveProfile}>('/api/adaptation', {
+      method:'PATCH', body:JSON.stringify({generation, ...settings}),
+    })
+    return res?.profile
+  },
+
+  async interact(generation: string, kind: 'voice'|'supplement'|'complete'|'interrupt', value = '') {
+    return request<{
+      profile: AdaptiveProfile
+      hits?: Array<{id:string; content:string}>
+      retrieval?: "qwen" | "local"
+      transcript?: string
+      saved?: string
+      warning?: string
+    }>('/api/interaction', {
+      method:'POST', body:JSON.stringify({
+        generation, kind, event_id:crypto.randomUUID(), [kind === 'voice' ? 'pcm' : 'text']:value,
+      }),
+    }, 22000)
   },
 
   async getTasks(status?: TaskStatus): Promise<TaskItem[] | null> {
@@ -198,7 +221,7 @@ export const api = {
   },
 
   /** 获取当前入职状态与已雇佣秘书（供新标签页 / 挂件点击唤起时直达工作台） */
-  async getBootstrapState(): Promise<{
+  async getBootstrapState(): Promise<Partial<AdaptiveProfile> & {
     onboarded?: boolean
     staff_id?: string
     traits_vector?: Persona['traits']

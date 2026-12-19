@@ -80,6 +80,7 @@ export const useTasksStore = create<TasksStoreState>((set, get) => ({
       ),
     }))
     api.patchTask(id, { status: to, blockedReason }).then((res) => {
+      if (res.ok && to === 'done' && current.status !== 'done') void useAppStore.getState().behavior('complete')
       if (!res.ok) {
         useAppStore.getState().pushToast({message:'任务状态更新失败',variant:'warn'})
         set((s) => ({

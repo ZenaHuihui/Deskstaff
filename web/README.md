@@ -1,5 +1,7 @@
 # Deskstaff React 工作台
 
+首次运行请先完成 [本机语音转写与人格演化配置](../companion_demo/docs/Adaptation.md)。
+
 前端使用 React 18、TypeScript、Vite、Zustand、Tailwind CSS 和 Framer Motion。先按 [项目说明](../README.md) 启动 Chief 和模型端口。
 
 ```bash

@@ -308,6 +308,7 @@ export function PerceptionPanel() {
               <button
                 type="button"
                 onClick={() => {
+                  perceptionManager.clearAudioBuffer()
                   setPausedAll(!pausedAll)
                   pushToast({
                     message: pausedAll ? '已恢复浏览器感知传输' : '已暂停发送（保留授权）',

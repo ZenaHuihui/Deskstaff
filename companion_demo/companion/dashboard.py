@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 from .hackson_model import check_profile
+from .adaptation import SENSITIVE, extract_fact, initialize, observe, signals, snapshot
+from .call_asr import transcribe
 
 LAYERS = {"semantic": "semantic", "episodic": "episodic", "persona": "procedural"}
 STAGES = {"draft", "active", "blocked", "done"}
@@ -79,9 +83,154 @@ def _board(chief, method, path, body, query):
         return {"ok": True, "item": item}
 
 
+def _profile(chief):
+    state = _read(chief, "state", {})
+    if state.get("staff_id") and not state.get("generation"):
+        initialize(state, state["traits_vector"])
+        _write(chief, "state", state)
+    return state
+
+
+def _current(chief, body):
+    state = _profile(chief)
+    if not state.get("onboarded") or state.get("generation") != body.get("generation"):
+        raise ValueError("角色或手动配置已变化，请刷新")
+    return state
+
+
+def _write_fact(chief, fact):
+    key = chief.store._make_key("semantic", fact)
+    with chief.store.lock:
+        exists = chief.store.conn.execute(
+            "SELECT id FROM memories WHERE type='semantic' AND (key=? OR content=?)", (key, fact)
+        ).fetchone()
+    if exists:
+        return None
+    item = chief.store.create_memory(dict(type="semantic", content=fact, key=key),
+                                     session_id="main", source="实时通话", reason="用户陈述的长期偏好或事实")
+    chief._emit("memory.consolidated", {"applied_count": 1})
+    return str(item["id"])
+
+
+# Bound the number of simultaneous searches. Never queue old queries behind a
+# slow network link or put their answers into a later audio turn.
+_SEARCH = ThreadPoolExecutor(max_workers=1, thread_name_prefix="call-recall")
+_AVAILABLE = threading.BoundedSemaphore()
+
+
+def _safe_hit(m):
+    return (m["type"] in ("semantic", "episodic") and not signals(m["content"])
+            and not SENSITIVE.search(m["content"]))
+
+
+def _local_matches(chief, text):
+    # The memory store may hold its own lock during a remote embedding request.
+    # Chief's second SQLite connection can still read the last committed state.
+    def grams(value):
+        words = re.findall(r"[\u4e00-\u9fff]+|[a-z0-9]+", value.lower())
+        return {w[i:i+2] for w in words for i in range(len(w)-1)} - {
+            "我喜", "喜欢", "什么", "知道", "可以", "请问", "记住", "记得", "每天", "我的", "名字"}
+    query = grams(text)
+    with chief.lock:
+        rows = chief.conn.execute(
+            "SELECT id,type,content FROM memories WHERE status='active' ORDER BY updated_at DESC LIMIT 200"
+        ).fetchall()
+    matches = [(len(query & grams(row["content"])), row) for row in rows if _safe_hit(row)]
+    matches.sort(key=lambda item: item[0], reverse=True)
+    return [row for score, row in matches[:1] if score >= 2]
+
+
+def _recall(chief, text):
+    method = "local"
+    hits = None
+    if _AVAILABLE.acquire(blocking=False):
+        future = _SEARCH.submit(chief.memory.retrieve, text, top_k=4, record_access=False)
+        future.add_done_callback(lambda _: _AVAILABLE.release())
+        try:
+            hits = future.result(timeout=0.65)
+            method = "qwen"
+        except Exception:
+            # The caller will mark the fallback in the response.
+            pass
+    if hits is None:
+        hits = _local_matches(chief, text)
+    return method, [dict(id=str(m["id"]), content=m["content"][:160]) for m in hits if _safe_hit(m)][:2]
+
+
+def interact(chief, body):
+    kind = body.get("kind")
+    event_id = body.get("event_id")
+    if kind not in ("voice", "supplement", "chat", "interrupt", "complete"):
+        raise ValueError("不支持的互动类型")
+    if not isinstance(event_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", event_id):
+        raise ValueError("缺少有效事件 ID")
+    with chief.lock:
+        state = _current(chief, body)
+        if not (state["learning"] or state["call_memory"]) or event_id in state["seen"]:
+            return {"ok": True, "profile": snapshot(state)}
+    text = body.get("text", "")
+    if kind == "voice":
+        try:
+            text = transcribe(body.get("pcm"))
+        except (ImportError, RuntimeError) as exc:
+            raise ValueError("本地语音转写不可用，请检查 SenseVoice 安装") from exc
+    if not isinstance(text, str) or len(text) > (4000 if kind == "chat" else 512):
+        raise ValueError("互动内容过长")
+    text = text.strip()
+    with chief.lock:
+        state = _current(chief, body)
+        if not observe(state, event_id, kind, text):
+            return {"ok": True, "profile": snapshot(state)}
+        _write(chief, "state", state)
+    out = {"ok": True, "profile": snapshot(state), "hits": []}
+    if not text or kind not in ("voice", "supplement") or SENSITIVE.search(text):
+        return out
+    if kind == "voice":
+        out["transcript"] = text
+    if not state["call_memory"]:
+        return out
+    fact = extract_fact(text)
+    try:
+        if fact:
+            out["saved"] = _write_fact(chief, fact)
+        elif not signals(text):
+            out["retrieval"], out["hits"] = _recall(chief, text)
+    except Exception:
+        out["warning"] = "本次记忆写入失败" if fact else "本次记忆检索失败"
+    return out
+
+
+def record_chat(chief, event, message):
+    # A stale in-flight chat must never override a manual edit or a different hire.
+    if not isinstance(event, dict):
+        return {}
+    try:
+        return {"profile": interact(chief, {**event, "kind": "chat", "text": message})["profile"]}
+    except ValueError:
+        return {}
+
+
 def handle(chief, method, path, query, body):
     if method == "GET" and path == "/state":
-        return _read(chief, "state", {"onboarded": False})
+        with chief.lock:
+            state = _profile(chief)
+            return {**{k: v for k, v in state.items() if k not in ("seen", "counters")},
+                    "onboarded": bool(state.get("onboarded"))}
+    if path == "/interaction" and method == "POST":
+        return interact(chief, body)
+    if path == "/adaptation" and method == "PATCH":
+        with chief.lock:
+            state = _current(chief, body)
+            for key in ("learning", "call_memory"):
+                if key in body:
+                    if type(body[key]) is not bool:
+                        raise ValueError("开关参数应为布尔值")
+                    state[key] = body[key]
+            state["generation"] = uuid.uuid4().hex
+            state["version"] += 1
+            state["counters"] = {}
+            _write(chief, "state", state)
+            return {"ok": True, "profile": snapshot(state)}
     if method == "POST" and path == "/state/reset":
         return _write(chief, "state", {"onboarded": False})
     if method == "PATCH" and path == "/preferences":
@@ -100,7 +249,9 @@ def handle(chief, method, path, query, body):
             if action == "hire" and method == "POST":
                 if body.get("preferences") is not None and not isinstance(body["preferences"], dict):
                     raise ValueError("请提供有效偏好设置")
+                previous = _read(chief, "state", {})
                 state = dict(staff_id=staff, onboarded=bool(body.get("preferences")),
+                             learning=previous.get("learning", True), call_memory=previous.get("call_memory", True),
                              preferences=body.get("preferences"), name=str(body.get("name", ""))[:40],
                              brief=body.get("hiring_brief"))
             elif action == "traits" and method == "PATCH":
@@ -109,9 +260,9 @@ def handle(chief, method, path, query, body):
                     raise ValueError("当前角色已变更，请刷新")
             else:
                 raise ValueError("不支持的人格操作")
-            state["traits_vector"] = traits
+            initialize(state, traits)
             _write(chief, "state", state)
-            return {"ok": True, "staff_id": staff}
+            return {"ok": True, "staff_id": staff, "profile": snapshot(state)}
     if path == "/interview" and method == "POST":
         question = str(body.get("message", "")).strip()
         if not question or len(question) > 1000:

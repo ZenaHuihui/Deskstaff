@@ -120,6 +120,8 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
     if (!get().streaming && !usePerceptionStore.getState().mic.active && usePetStore.getState().state !== 'speaking' && usePetStore.getState().state !== 'thinking') {
       return
     }
+    if (get().streaming && get().messages.some(m => m.id === get().streamingMsgId && m.content))
+      void useAppStore.getState().behavior('interrupt')
     current?.abort()
     current = null
     if (usePerceptionStore.getState().mic.active) perceptionManager.disableMic()
@@ -173,8 +175,10 @@ export const useSessionStore = create<SessionStoreState>((set, get) => ({
           pet.setState('speaking')
         }
         get().appendDelta(id, chunk)
-      }, opts?.forceTool, image)
+      }, opts?.forceTool, image, app.profile?.generation)
       if (current !== controller) return
+      if (result.profile && result.profile.generation === useAppStore.getState().profile?.generation)
+        app.acceptProfile(result.profile)
       const info = result.inference
       const hits = result.memories?.length || 0
       set(s => ({

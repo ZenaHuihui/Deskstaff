@@ -7,3 +7,6 @@ data/*.log
 data/chief/
 .env
 .venv/
+
+data/asr-venv/
+data/sensevoice/

@@ -1,5 +1,7 @@
 # Deskstaff
 
+首次运行请先完成 [本机语音转写与人格演化配置](companion_demo/docs/Adaptation.md)。
+
 React 工作台通过 Chief 后端使用 N1X 上常驻的 MiniCPM-o 4.5 和独立 Qwen3-Embedding-0.6B 服务。工作台支持候选人面试、五维人格调整、图文对话、实时音视频、任务和长期记忆。
 
 ## 本机启动
@@ -10,7 +12,7 @@ React 工作台通过 Chief 后端使用 N1X 上常驻的 MiniCPM-o 4.5 和独�
 
 ```bash
 cd companion_demo
-python3 run_chief.py --config config/chief.n1x.json --no-browser
+data/asr-venv/bin/python run_chief.py --config config/chief.n1x.json --no-browser
 ```
 
 第二个终端运行前端。首次安装或依赖锁文件变更时执行 `npm ci`。

@@ -1,5 +1,7 @@
 # Deskstaff 与 N1X 联调
 
+首次运行请先完成 [本机语音转写与人格演化配置](Adaptation.md)。
+
 用户入口是 [React 工作台](http://127.0.0.1:5173/)，详见 [工作台接口](Dashboard.md)。开发者入口是 [幕僚控制台](http://127.0.0.1:8788/chief)。使用 [chief.n1x.json](../config/chief.n1x.json) 启动后，Mac 负责会话、任务、长期记忆和 SQLite 检索。N1X 的两个进程分别运行 MiniCPM-o 4.5 与 Qwen3-Embedding-0.6B。原有云端和 mock 配置仍可单独使用。
 
 | 位置 | 端口或路径 | 用途 |
@@ -44,7 +46,7 @@ curl -sSN http://127.0.0.1:8788/api/chief/chat/stream \
 
 默认人格卡的五维数值在配置文件 `model.profiles` 中，可调整。初始值是根据卡片做的演示预设。外部 Agent 也可以每轮传入 `personality` 覆盖当前快照，每次需要齐全的五个键，值是 0 到 1 的数字。该覆盖只影响当前回答。全为 0.5 时不施加偏移。
 
-模型接收单独的数值字段，在第 24 层叠加向量。人格特征、数值和风格示例不进入提示文本。聊天使用已选人格，任务成稿优先使用立项时保存的向量，缺省时使用任务的人格卡，规划和离线提取关闭注入。可在响应中核对 `inference.personality`、`inference.steering.layer`、`inference.injection_steps`。注入次数表示实际执行次数，无法保证每句语气都有明显变化。此配置不自动根据聊天修改人格。
+模型接收单独的数值字段，在第 24 层叠加向量。人格特征、数值和风格示例不进入提示文本。聊天使用已选人格，任务成稿优先使用立项时保存的向量，缺省时使用任务的人格卡，规划和离线提取关闭注入。可在响应中核对 `inference.personality`、`inference.steering.layer`、`inference.injection_steps`。注入次数表示实际执行次数，无法保证每句语气都有明显变化。工作台可以按对话偏好和操作调整五维值。
 
 ## 3. 检索记忆
 
@@ -95,7 +97,7 @@ ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=20 \
 在 Mac 的 `Deskstaff/companion_demo` 下启动业务后端。已经运行时无需重复启动。
 
 ```bash
-python3 run_chief.py --config config/chief.n1x.json --no-browser
+data/asr-venv/bin/python run_chief.py --config config/chief.n1x.json --no-browser
 ```
 
 另开终端，在同一目录执行测试。第二条用临时数据库启动独立业务服务，写入两条测试记忆，验证搜索结果、流式回复和向量注入，结束时清理测试数据。它会短暂使用 MiniCPM，请在通话空闲时运行。

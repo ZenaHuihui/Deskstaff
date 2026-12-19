@@ -52,7 +52,7 @@ def _serve_chief_sse(handler, chief):
         hub.unsubscribe(subscriber)
 
 
-def _chat_stream(handler, chief, **kwargs):
+def _chat_stream(handler, chief, interaction=None, **kwargs):
     """Only the requesting client receives this conversation's text."""
     started = False
 
@@ -73,6 +73,8 @@ def _chat_stream(handler, chief, **kwargs):
 
     try:
         result = chief.chat(**kwargs, on_delta=lambda text: emit("delta", text=text))
+        if result.get("session_id") == "main":
+            result.update(dashboard.record_chat(chief, interaction, kwargs["message"]))
         emit("done", **result)
     except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
         return
@@ -258,9 +260,12 @@ def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
             if "image" in data:
                 options["image"] = data["image"]
             if path.endswith("/stream"):
-                _chat_stream(handler, chief, **options)
+                _chat_stream(handler, chief, interaction=data.get("interaction"), **options)
             else:
-                handler._send_json(200, chief.chat(**options))
+                result = chief.chat(**options)
+                if result.get("session_id") == "main":
+                    result.update(dashboard.record_chat(chief, data.get("interaction"), message))
+                handler._send_json(200, result)
             return True
         if path == "/api/chief/personas/active":
             data = handler._read_json()

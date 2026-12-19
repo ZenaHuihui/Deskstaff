@@ -93,6 +93,7 @@ export function ConversationPage() {
   const setRoute = useAppStore((s) => s.setRoute)
   const selectAudit = usePrivacyStore((s) => s.selectAudit)
   const pushToast = useAppStore((s) => s.pushToast)
+  const profile = useAppStore(s => s.profile)
   const inference = useSessionStore(s => s.lastInference)
   const cameraActive = usePerceptionStore(s => s.camera.active)
   const connected = usePerceptionStore(s => s.wsConnected)
@@ -205,6 +206,13 @@ export function ConversationPage() {
         <div ref={endRef} />
       </div>
 
+      {profile && (
+        <button type="button" onClick={() => setRoute('personality')}
+          className="mb-2 self-start text-left text-[11px] text-text-3 hover:text-primary">
+          通话记忆{profile.call_memory ? '开启' : '关闭'} · 自动演化{profile.learning ? '开启' : '暂停'}
+          {(profile.learning || profile.call_memory) && ' · 语音在本机转写，不保存录音'} · 管理
+        </button>
+      )}
       {/* Composer */}
       <div className="card shrink-0 p-2.5 transition-colors focus-within:border-primary/60">
         <div className="flex items-end gap-2">
