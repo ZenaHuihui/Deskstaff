@@ -27,7 +27,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 VERSION = "1.1.0"
 DEFAULT_OUTPUT = "dist/agent-dev-console-portable.zip"
 INCLUDE = [
-    "run_demo.py", "README.md", "docs", "config", "companion", "web",
+    "run_demo.py", "run_chief.py", "services", "README.md", "docs", "config", "personas", "companion", "web",
     "examples", "tests", "scripts", ".gitignore",
 ]
 EXCLUDE_DIRS = {"__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".idea", ".vscode"}

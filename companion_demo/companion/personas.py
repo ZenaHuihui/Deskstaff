@@ -1,6 +1,6 @@
 """幕僚人格标准协议（chief.persona/v1）与可自定义人格注册表。
 
-V0.3 的 Demo 运行时采用提示词人格；协议把人格定义为可校验、可导入导出的
+N1X 使用五维向量，其他配置默认使用提示词人格；协议把人格定义为可校验、可导入导出的
 JSON 文档（``*.persona.json``），第三方开发者可以：
 
 * 在 ``personas/`` 查看内置示例与 ``persona.schema.json``；
@@ -8,8 +8,7 @@ JSON 文档（``*.persona.json``），第三方开发者可以：
   ``data/personas/``（由配置 ``chief.persona_dir`` 指定）；
 * 在试聘/对话/任务中直接使用自定义人格 id。
 
-``PromptPersonaEngine`` 只是引擎实现之一；后续实现向量注入引擎时替换
-``build_persona_engine`` 即可，注册表、试聘、任务编排都不需要改动。
+人格文件使用统一协议，具体引擎由运行时模型配置决定。
 """
 from __future__ import annotations
 
@@ -469,6 +468,10 @@ class PromptPersonaEngine:
     """Compose the persona section of a system prompt (demo implementation)."""
 
     engine_name = "prompt"
+    note = "当前配置使用系统提示词设置人格。"
+
+    def public(self, persona_id):
+        return self._card(persona_id).public()
 
     def __init__(self, registry: PersonaRegistry | None = None):
         self.registry = registry
@@ -517,8 +520,35 @@ def list_personas(registry: PersonaRegistry | None = None) -> list[dict]:
     return [card.public() for card in (registry or default_registry()).cards()]
 
 
-def build_persona_engine(engine: str = "prompt", registry: PersonaRegistry | None = None):
+class VectorPersonaEngine:
+    engine_name = "vector"
+    note = "MiniCPM 第 24 层注入五维人格向量。任务规划和记忆整理关闭注入。"
+
+    def __init__(self, profiles, registry=None):
+        self.registry = registry or default_registry()
+        if not set(BUILTIN_IDS).issubset(profiles):
+            raise ValueError("每个人格卡都需要对应的五维向量")
+        self.profiles = profiles
+
+    def public(self, persona_id):
+        card = self.registry.get(persona_id)
+        # A custom card can reference a named base vector. Never synthesize a
+        # style prompt from the card when using activation steering.
+        vector_id = card.id if card.id in self.profiles else card.persona_vector_id
+        if vector_id not in self.profiles:
+            vector_id = DEFAULT_PERSONA_ID
+        return {**card.public(), "persona_engine": self.engine_name,
+                "persona_vector_id": vector_id, "personality": self.profiles[vector_id]}
+
+    def system_prompt(self, persona_id):
+        return ("你是用户的桌面助手。不要编造记忆、日程、文件或调研结果。"
+                "外部发送、删除、支付和提交等操作需要用户明确确认，不可声称已经执行。")
+
+
+def build_persona_engine(engine: str = "prompt", profiles=None, registry=None):
     name = str(engine or "prompt").lower()
     if name == "prompt":
         return PromptPersonaEngine(registry=registry)
-    raise ValueError(f"不支持的 persona engine: {engine}（V0.3 仅实现 prompt，persona_vector 为后续扩展）")
+    if name == "vector":
+        return VectorPersonaEngine(profiles or {}, registry=registry)
+    raise ValueError(f"不支持的 persona engine: {engine}")

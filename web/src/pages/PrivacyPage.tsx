@@ -24,9 +24,9 @@ function highlightMaskedText(text: string) {
 }
 
 const POLICIES: Array<{ value: NetworkPolicy; label: string; desc: string }> = [
-  { value: 'allow', label: '允许联网', desc: '命中白名单的复杂任务自动脱敏出网' },
-  { value: 'ask', label: '每次询问', desc: '每次出网前弹窗确认并展示脱敏预览' },
-  { value: 'deny', label: '永久禁止', desc: '强制 100% 离线，所有任务仅走本地 12B' },
+  { value: 'allow', label: '允许外派', desc: '允许按后端授权与脱敏策略委派' },
+  { value: 'ask', label: '每次询问', desc: '在幕僚控制台审核外派请求' },
+  { value: 'deny', label: '禁止外派', desc: '禁止委派外部代理，保留 N1X 推理和记忆检索' },
 ]
 
 export function PrivacyPage() {
@@ -114,7 +114,7 @@ export function PrivacyPage() {
                             : 'border-warn/35 bg-warn-soft text-warn',
                         )}
                       >
-                        {row.status === 'blocked' ? '已拦截回落本地' : `已脱敏 ${row.entitiesCount} 项`}
+                        {row.status === 'blocked' ? '未放行' : `已脱敏 ${row.entitiesCount} 项`}
                       </span>
                     </td>
                     <td className="px-5 py-3 text-right">
@@ -214,7 +214,6 @@ export function PrivacyPage() {
                 type="button"
                 onClick={() => {
                   setPolicy(p.value)
-                  pushToast({ message: `联网策略已切换为「${p.label}」`, variant: 'info' })
                 }}
                 className={cn(
                   'flex flex-col items-start rounded-[10px] border p-3.5 text-left transition-colors',

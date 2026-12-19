@@ -59,9 +59,9 @@ const OS_CHANNELS: Array<{
   desc: string
   icon: typeof Monitor
 }> = [
-  { key: 'screen', title: '屏幕录制', desc: '后端 mss 后台截屏（1s/帧），关掉网页仍运行', icon: Monitor },
-  { key: 'camera', title: '摄像头', desc: '后端 OpenCV 在场与朝向检测（1s/帧）', icon: Camera },
-  { key: 'mic', title: '麦克风', desc: '后端 sounddevice 实时 16kHz PCM 拾音', icon: Mic },
+  { key: 'screen', title: '屏幕录制', desc: '仅检查系统屏幕权限，推理请使用浏览器采集', icon: Monitor },
+  { key: 'camera', title: '摄像头', desc: '仅检查系统相机权限', icon: Camera },
+  { key: 'mic', title: '麦克风', desc: '仅检查系统麦克风权限', icon: Mic },
   { key: 'accessibility', title: '辅助功能', desc: '读取活动窗口标题与光标上下文', icon: MousePointerClick },
 ]
 
@@ -88,8 +88,8 @@ export function PerceptionPanel() {
   const pushToast = useAppStore((s) => s.pushToast)
 
   useEffect(() => {
-    refreshBackendPermissions()
-  }, [refreshBackendPermissions])
+    if (sourceMode === 'backend') refreshBackendPermissions()
+  }, [sourceMode, refreshBackendPermissions])
 
   const anyBrowserActive = camera.active || screen.active || mic.active
 
@@ -148,7 +148,7 @@ export function PerceptionPanel() {
                 : 'text-text-3 hover:text-text-1',
             )}
           >
-            本地后端直采
+            桌面权限桥
           </button>
           <button
             type="button"
@@ -160,7 +160,7 @@ export function PerceptionPanel() {
                 : 'text-text-3 hover:text-text-1',
             )}
           >
-            浏览器兜底
+            浏览器采集
           </button>
         </div>
       </div>
@@ -273,7 +273,7 @@ export function PerceptionPanel() {
                         'relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-40',
                         isOn ? 'bg-accent' : 'bg-white/[0.12]',
                       )}
-                      title={isOn ? '关闭后端采集' : '开启后端采集'}
+                      title={isOn ? '关闭权限桥开关' : '开启权限桥开关'}
                     >
                       <span
                         className={cn(
@@ -308,6 +308,7 @@ export function PerceptionPanel() {
               <button
                 type="button"
                 onClick={() => {
+                  perceptionManager.clearAudioBuffer()
                   setPausedAll(!pausedAll)
                   pushToast({
                     message: pausedAll ? '已恢复浏览器感知传输' : '已暂停发送（保留授权）',

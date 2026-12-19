@@ -20,7 +20,7 @@ import re
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from .config import embedding_config
 
@@ -263,9 +263,12 @@ class OpenAIEmbedding:
         # Signature excludes credentials and explicit dimension so auto-detected
         # dimensions do not force a reindex on every restart.
         self.signature = f"{self.mode}:{self.model}@{self.endpoint}"
+        self.query_instruction = str(self.config.get("query_instruction") or "").strip()
 
     def _resolve_key(self) -> tuple[str, str]:
         if self.is_local and not self.is_remote:
+            if self.config.get("use_api_key") is False:
+                return "", "loopback"
             key, source = resolve_embedding_api_key(self.config, self.key_env_defaults)
             return (key or "local"), (source if key else "local_default")
         return resolve_embedding_api_key(self.config, self.key_env_defaults)
@@ -290,6 +293,20 @@ class OpenAIEmbedding:
             "dimension": self.dimension,
             **state,
         }
+
+    def service_ready(self) -> bool:
+        """N1X exposes a cheap live check that never embeds user text."""
+        if not (self.is_local and not self.is_remote and self.config.get("probe_loopback")):
+            return bool(self.health()["ok"])
+        url = urljoin(self.base_url, "/health")
+        try:
+            with urllib.request.urlopen(url, timeout=4) as response:
+                status = json.load(response)
+            return (isinstance(status, dict) and status.get("ready") is True
+                    and status.get("model") == self.model
+                    and (not self.dimension or status.get("dimension") == self.dimension))
+        except (OSError, ValueError):
+            return False
 
     def _request_batch(self, batch: list[str]) -> list[list[float]]:
         if not self.endpoint:

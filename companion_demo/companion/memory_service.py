@@ -62,6 +62,7 @@ class MemoryModule:
             "endpoint": getattr(self.embedder, "endpoint", ""),
             "is_fallback": provider == "hash",
             "is_remote": bool(getattr(self.embedder, "is_remote", False)),
+            "api_key_required": bool(getattr(self.embedder, "is_remote", False)),
             "api_key_configured": bool(getattr(self.embedder, "api_key_state", lambda: {})().get("api_key_configured", True)),
             "api_key_env": getattr(self.embedder, "key_env_names", [""])[0] if getattr(self.embedder, "key_env_names", None) else "",
             "space_ready": bool(index.get("space_ready")),

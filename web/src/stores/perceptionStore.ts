@@ -66,11 +66,11 @@ const defaultChannel = (): ChannelStatus => ({
 const defaultWsUrl = () => {
   if (typeof window === 'undefined') return 'ws://127.0.0.1:8000/ws/perception'
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  return `${protocol}://${window.location.host}/ws/perception`
+  return `${protocol}://${window.location.host}${import.meta.env.BASE_URL}ws/perception`
 }
 
 export const usePerceptionStore = create<PerceptionStoreState>((set) => ({
-  sourceMode: 'backend',
+  sourceMode: 'browser',
   backendConnected: false,
   backendPlatform: null,
   backendLoading: false,

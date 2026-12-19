@@ -1,5 +1,7 @@
 # 外部客户端接入契约（幕僚后端 v0.3）
 
+> 使用 N1X 时，React 工作台按 [工作台接口](Dashboard.md) 连接。文字使用 `/api/chief/chat/stream`，音视频使用 `/ws/perception`，记忆与人格演化见 [通话接口](Adaptation.md)。本文的 `/api/chief/realtime/sessions` 供支持该协议的远端模型和模拟服务使用。
+
 > **定位**：`companion_demo/web/` 下的 `/chief`（含 `/chief/debug`）**只是开发者控制台**，用于联调、观察与验收。真正的用户级前端/客户端（桌面应用、Web 客户端、移动端、其他 Agent 宿主等）是独立程序，直接调用本后端暴露的 HTTP / SSE 接口，不依赖开发者页面。
 >
 > 机器可读版本：`GET /api/chief/client-contract`（返回 base_url、版本、端点清单、CORS 规则、双工数据格式、事件列表）。

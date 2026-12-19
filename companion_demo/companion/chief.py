@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from .chief_a2a import ChiefA2AMixin
-from .chief_base import ChiefBase, ChiefEventHub, build_chief_adapters
+from .chief_base import CAPABILITIES, ChiefBase, ChiefEventHub, build_chief_adapters
 from .chief_chat import ChiefChatMixin
 from .chief_duplex_core import ChiefDuplexCoreMixin
 from .chief_duplex_input import ChiefDuplexInputMixin

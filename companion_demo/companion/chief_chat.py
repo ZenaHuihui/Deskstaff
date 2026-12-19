@@ -6,6 +6,7 @@ import re
 import threading
 import time
 
+from .hackson_model import ModelBusy, check_profile
 from .memory import loads
 from .memory_service import MemoryBackendError
 
@@ -96,35 +97,42 @@ class ChiefChatMixin:
             "[回复要求] 直接输出给用户看的自然语言内容，简短、具体；不要输出 JSON、代码围栏或协议标签。"
         )
 
-    def _stream_text(self, adapter, messages: list[dict], context: dict, cancel_event=None) -> str:
+    def _stream_text(self, adapter, messages: list[dict], context: dict, cancel_event=None, on_delta=None) -> str:
         chunks: list[str] = []
         for chunk in adapter.stream(messages, context, cancel_event=cancel_event):
             if chunk:
                 chunks.append(str(chunk))
+                if on_delta:
+                    on_delta(str(chunk))
         text = "".join(chunks).strip()
         if not text:
             raise RuntimeError("模型没有返回任何内容")
         return text
 
-    def _generate_chat(self, session: dict, persona_id: str, message: str, hits: list[dict]) -> str:
+    def _generate_chat(self, session: dict, persona_id: str, message: str, hits: list[dict], personality=None, on_delta=None, image=None) -> tuple[str, dict]:
         history = self.list_messages(session["id"], limit=14)
         messages = [{"role": "system", "content": self._chat_system_prompt(persona_id, hits)}]
         for item in history:
             role = "user" if item["role"] == "user" else "assistant"
             messages.append({"role": role, "content": item["content"]})
-        if not history or history[-1]["role"] != "user":
-            messages.append({"role": "user", "content": message})
+        content = message if not image else [{"type":"text", "text":message},
+                                             {"type":"image_url", "image_url":{"url":image}}]
+        messages.append({"role": "user", "content": content})
         context = {
             "chief_role": "chat",
             "user_message": message,
             "memory_hits": hits or [],
             "persona_id": persona_id,
-            "persona": self.persona_registry.get(persona_id).public(),
+            "persona": self.persona_engine.public(persona_id),
         }
-        return self._stream_text(self.realtime_adapter, messages, context)
+        if personality is not None:
+            context["personality"] = personality
+        text = self._stream_text(self.realtime_adapter, messages, context, on_delta=on_delta)
+        return text, context.get("inference", {})
 
     # ------------------------------------------------------------------ chat
-    def chat(self, message: str, session_id: str | None = None, force_channel: str | None = None) -> dict:
+    def chat(self, message: str, session_id: str | None = None, force_channel: str | None = None,
+             personality=None, on_delta=None, image=None) -> dict:
         text = str(message if message is not None else "").strip()
         if not text:
             raise ValueError("message 不能为空")
@@ -133,11 +141,19 @@ class ChiefChatMixin:
         session = self._resolve_session(session_id)
         trial = session["kind"] == "trial"
         persona_id = session["persona_id"] if trial else self.get_active_persona_id()
-        self._add_message(session["id"], "user", text, persona_id)
         intent = self._classify_intent(text, force_channel=force_channel, trial=trial)
-
+        if personality is not None:
+            if self.persona_engine.engine_name != "vector":
+                raise ValueError("personality 仅用于向量模式")
+            personality = check_profile(personality)
+        if image is not None:
+            if not isinstance(image, str) or not image.startswith(("data:image/jpeg;base64,", "data:image/png;base64,")) or len(image) > 950000:
+                raise ValueError("图片需要不超过 950000 字符的 JPEG 或 PNG data URL")
+            if intent["channel"] == "task":
+                raise ValueError("请使用对话通道提交图片")
         if intent["channel"] == "task" and not trial:
-            task = self._create_task(session, persona_id, text, intent)
+            self._add_message(session["id"], "user", text, persona_id)
+            task = self._create_task(session, persona_id, text, intent, personality)
             reply = _TASK_ACK.get(persona_id, "好，我去做，完成后向你汇报。")
             self._add_message(session["id"], "assistant", reply, persona_id,
                               meta={"channel": "task", "task_id": task["id"]})
@@ -159,13 +175,17 @@ class ChiefChatMixin:
             except Exception as exc:  # noqa: BLE001
                 memory_warning = f"长期记忆检索失败：{type(exc).__name__}: {exc}"
         try:
-            reply = self._generate_chat(session, persona_id, text, hits)
+            reply, inference = self._generate_chat(session, persona_id, text, hits, personality, on_delta, image)
+        except (ModelBusy, BrokenPipeError, ConnectionResetError):
+            raise
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(f"模型调用失败：{exc}") from exc
         public_hits = [
             {k: v for k, v in hit.items() if k not in {"embedding", "embedding_signature", "embedding_dim"}}
             for hit in hits
         ]
+        # A busy or disconnected model must not add a phantom user turn.
+        self._add_message(session["id"], "user", text, persona_id)
         msg = self._add_message(session["id"], "assistant", reply, persona_id,
                                 meta={"channel": intent["channel"], "memory_ids": [h.get("id") for h in hits]})
         return {
@@ -175,6 +195,7 @@ class ChiefChatMixin:
             "session_id": session["id"],
             "persona_id": persona_id,
             "memories": public_hits,
+            **({"inference": inference} if inference else {}),
             "memory_warning": memory_warning,
             "message": msg,
         }
@@ -211,6 +232,8 @@ class ChiefChatMixin:
         context = {"chief_role": "memory", "dialogue": dialogue, "working_memory": {}, "user_message": transcript}
         try:
             raw = self._stream_text(self.memory.extraction_adapter, messages, context)
+        except ModelBusy:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise RuntimeError(f"记忆整理模型调用失败：{exc}") from exc
         try:

@@ -93,6 +93,10 @@ export function ConversationPage() {
   const setRoute = useAppStore((s) => s.setRoute)
   const selectAudit = usePrivacyStore((s) => s.selectAudit)
   const pushToast = useAppStore((s) => s.pushToast)
+  const profile = useAppStore(s => s.profile)
+  const inference = useSessionStore(s => s.lastInference)
+  const cameraActive = usePerceptionStore(s => s.camera.active)
+  const connected = usePerceptionStore(s => s.wsConnected)
   const micActive = usePerceptionStore((s) => s.mic.active)
 
   const [input, setInput] = useState('')
@@ -100,10 +104,10 @@ export function ConversationPage() {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages.length, streaming])
+  }, [messages, streaming])
 
   const send = () => {
-    if (!input.trim()) return
+    if (!input.trim() || streaming) return
     const text = input
     setInput('')
     sendUserMessage(text)
@@ -151,19 +155,19 @@ export function ConversationPage() {
             >
               <div
                 className={cn(
-                  'max-w-[84%] rounded-[16px] px-4 py-2.5 text-[14px] leading-[1.6]',
+                  'max-w-[84%] whitespace-pre-wrap break-words rounded-[16px] px-4 py-2.5 text-[14px] leading-[1.6]',
                   isUser
                     ? 'rounded-br-[4px] bg-primary text-white'
                     : 'rounded-bl-[4px] border border-border bg-surface text-text-1',
                 )}
               >
-                {msg.content || (
+                {msg.content || (!msg.interrupted && (
                   <span className="inline-flex items-center gap-1 py-1 text-text-3">
                     <span className="dot-pulse-1 h-1.5 w-1.5 rounded-full bg-primary" />
                     <span className="dot-pulse-2 h-1.5 w-1.5 rounded-full bg-primary" />
                     <span className="dot-pulse-3 h-1.5 w-1.5 rounded-full bg-primary" />
                   </span>
-                )}
+                ))}
                 {msg.interrupted && (
                   <span className="ml-2 inline-block rounded border border-warn/35 bg-warn-soft px-1.5 py-0.5 text-[10.5px] font-medium text-warn">
                     已停止
@@ -202,6 +206,13 @@ export function ConversationPage() {
         <div ref={endRef} />
       </div>
 
+      {profile && (
+        <button type="button" onClick={() => setRoute('personality')}
+          className="mb-2 self-start text-left text-[11px] text-text-3 hover:text-primary">
+          通话记忆{profile.call_memory ? '开启' : '关闭'} · 自动演化{profile.learning ? '开启' : '暂停'}
+          {(profile.learning || profile.call_memory) && ' · 语音由后端转写，不保存录音'} · 管理
+        </button>
+      )}
       {/* Composer */}
       <div className="card shrink-0 p-2.5 transition-colors focus-within:border-primary/60">
         <div className="flex items-end gap-2">
@@ -210,6 +221,7 @@ export function ConversationPage() {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault()
                 send()
@@ -251,36 +263,46 @@ export function ConversationPage() {
                 label: '截图提问',
                 icon: Camera,
                 onClick: async () => {
-                  const res = await api.captureScreenshotAsk('分析当前屏幕内容')
-                  if (res?.ok) {
-                    sendUserMessage(`请结合当前屏幕（${res.windowTitle || '活动窗口'}）给我建议`, { source: 'screen' })
-                  } else {
-                    sendUserMessage('这个再改一下对比表', { source: 'screen' })
+                  const existing = usePerceptionStore.getState().screen.active
+                  try {
+                    if (await perceptionManager.screenshot()) {
+                      sendUserMessage(input.trim() || '分析当前屏幕内容', {source:'screen'})
+                      setInput('')
+                    } else pushToast({message:'未获得屏幕画面',variant:'warn'})
+                  } finally {
+                    if (!existing) perceptionManager.disableScreen()
                   }
                 },
               },
               {
-                label: micActive ? '语音传输中' : '语音',
+                label: cameraActive ? '关闭摄像头' : '摄像头',
+                icon: Camera,
+                active: cameraActive,
+                onClick: async () => cameraActive ? perceptionManager.disableCamera() : perceptionManager.enableCamera(),
+              },
+              {
+                label: micActive ? (connected ? '结束语音' : '连接中') : '语音',
                 icon: Mic,
                 active: micActive,
                 onClick: async () => {
+                  if (streaming) return pushToast({message:'请等当前问题回复完成再开麦'})
                   if (micActive) {
                     perceptionManager.disableMic()
                     pushToast({ message: '已停止麦克风实时传输', variant: 'info' })
                   } else {
                     const ok = await perceptionManager.enableMic()
-                    if (ok) pushToast({ message: '已开启麦克风 PCM16 实时传输', variant: 'success' })
+                    if (ok) pushToast({ message: '麦克风已开启，正在连接模型', variant: 'info' })
                   }
                 },
               },
               {
                 label: '派发子任务',
                 icon: GitBranch,
-                onClick: () =>
-                  sendUserMessage('帮我把这三份竞品资料整理成对比表，下午开会要用', {
-                    withCloud: true,
-                    forceTool: true,
-                  }),
+                onClick: () => {
+                  if (!input.trim()) return pushToast({message:'请先输入任务要求'})
+                  sendUserMessage(input, {forceTool:true})
+                  setInput('')
+                },
               },
             ].map((act) => {
               const Icon = act.icon
@@ -305,7 +327,7 @@ export function ConversationPage() {
               )
             })}
           </div>
-          <span className="hidden text-[11px] text-text-3 sm:inline">Esc 随时中断</span>
+          <span className="hidden text-[11px] text-text-3 sm:inline">{micActive ? '通话中 · Esc 挂断' : inference || 'Esc 随时中断'}</span>
         </div>
       </div>
     </div>

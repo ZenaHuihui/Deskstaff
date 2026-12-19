@@ -8,3 +8,6 @@ data/chief/
 data/personas/
 .env
 .venv/
+
+data/asr-venv/
+data/sensevoice/

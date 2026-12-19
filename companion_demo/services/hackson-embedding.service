@@ -1,0 +1,11 @@
+[Unit]
+Description=Qwen3-Embedding-0.6B local retrieval service
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+WorkingDirectory=%h/hackson-engine
+Environment=OMP_NUM_THREADS=2 HF_HUB_OFFLINE=1 TOKENIZERS_PARALLELISM=false PYTHONDONTWRITEBYTECODE=1
+ExecStart=%h/.venvs/minicpm-o45-n1x/bin/python -u qwen_embedding.py qwen-model --port 8001
+Restart=on-failure
+RestartSec=5

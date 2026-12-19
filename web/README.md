@@ -1,84 +1,49 @@
-# Deskstaff Web Frontend (`web/`)
+# Deskstaff React 工作台
 
-基于 `personal_staff/docs/frontend-design.md` v0.1 重构的新一代前端工程。
+首次运行请先完成 [本机语音转写与人格演化配置](../companion_demo/docs/Adaptation.md)。
 
-## 技术栈
-- React 18 + TypeScript + Vite
-- Tailwind CSS + CSS Design Tokens（`src/styles/tokens.css`，沿用 `banner.svg` 黑曜石视觉）
-- Zustand 状态管理（`src/stores/*`）
-- Framer Motion 动效 + Lucide React 线性图标（零 Emoji）
+前端使用 React 18、TypeScript、Vite、Zustand、Tailwind CSS 和 Framer Motion。先按 [项目说明](../README.md) 启动 Chief 和模型端口。
 
-## 启动与构建
 ```bash
 cd web
-npm install
-npm run dev      # 默认 http://127.0.0.1:5173，已代理 /api 与 /ws 到 127.0.0.1:8000
-npm run build    # 生产构建输出至 dist/
+npm ci
+npm run dev
 ```
 
-## 完整流程
-1. **初始化阶段（录用前不启动挂件与 Dashboard）**
-   - 打字机开场 → 发布招聘岗位（雷达广播 + 合成音效）→ 12 份直角 A4 简历悬停左右滑筛选（带回收站捞回）→ 实时面试弹窗（含 5 维人格特征向量）→ `OFFER GRANTED` 盖章 → 10 秒入职引导（称呼 / 勿扰时段 / 挂件位置）。
-2. **启动阶段（录用后同步给后端）**
-   - 调用 `POST /api/personas/{id}/hire` 传递完整 `traits_vector`、风格预设、招聘需求与偏好。
-   - 自动连接 `WS /ws` 并激活 7 态桌面挂件与 7 页 Dashboard（工作台 / 会话 / 候选人 / 记忆 / 任务 / 隐私 / 设置）。
-   - 无后端时自动回落高保真本地事件流模拟，可直接演示全部核心卖点。
+工作台监听 [127.0.0.1:5173](http://127.0.0.1:5173/)。开发和预览均通过 Vite 同源转发 API 和 WebSocket。单独打开构建后的 HTML 无法使用这些转发规则。隔离测试时，可指定 `DESKSTAFF_PORT=8789 npm run dev -- --port 5174` 连接另一个数据库实例。
 
-## 后端对接契约
+## 浏览器操作
 
-### `POST /api/personas/{id}/hire` 请求体
-```json
-{
-  "staff_id": "sec_lin_strict",
-  "name": "林致远",
-  "mbti": "INTJ",
-  "category": "strict",
-  "personality_type": "严谨项目型",
-  "traits_vector": {
-    "openness": 74,
-    "conscientiousness": 96,
-    "extraversion": 36,
-    "agreeableness": 54,
-    "emotionalStability": 91
-  },
-  "work_style": "目标导向 · 结构化拆解 · 结论先行",
-  "specialties": ["项目排期拆解", "会议纪要闭环"],
-  "quirk": "...",
-  "tone_presets": { "default": {}, "serious": {}, "relaxed": {} },
-  "hiring_brief": { "title": "...", "styles": [], "needs": [] },
-  "preferences": { "callName": "你", "dndStart": "22:30", "dndEnd": "08:00", "petEdge": "right" },
-  "launch_pet": true
-}
+1. 首次使用时发布岗位，选择候选人并面试。面试问题独立请求模型，录用和入职结束后才保存工作台配置。
+2. 打开「性格」，修改五个滑杆后点击「保存」。刷新后应保留数值。通话中会分别提示推理端收到新配置和新配置首次参与计算。
+3. 在「会话」输入问题，按 Enter 发送。开启摄像头后，文字请求会附最近一帧。截图提问使用浏览器屏幕共享，可只选择一个窗口。
+4. 点击「语音」发起连续通话。摄像头或屏幕有画面时随声音送帧，同时开启时屏幕优先。通话中发送文字会随下一块声音补充给模型。模型自行决定回复时机。切到其他页面或收起面板不会停麦。按 Esc 或「结束语音」结束通话，摄像头和屏幕共享各自关闭。
+5. 文字对话会查找长期记忆。「记住……」会触发整理，也可以在「记忆」中手动新增、整理、自然语言搜索或暂停检索单条记忆。删除操作有 5 秒撤销期，等待提交后再关闭页面。
+6. 输入任务并点击「派发子任务」。看板会展示模型任务的状态和结果摘要。手动卡片可拖动，模型任务由后端管理。需要审批或查看完整产物时使用控制台。
+7. 麦克风、相机和屏幕由浏览器按需授权。独立的桌面权限桥为可选项，检查系统权限时才需要 `desktop/os_permissions.py --serve`。
+
+## 验证
+
+使用 Node.js 24 在 `web` 目录执行。单元测试覆盖五维映射、SSE 分片与中断、语音分段和编解码。真机验收见 [工作台接口](../companion_demo/docs/Dashboard.md)。
+
+```bash
+node --test tests/*.mjs
+npm run build
+npm run preview
 ```
 
-### 其他 REST 接口（无后端时自动回落展示内置数据）
-- `GET /api/health` · `GET /api/metrics/today`
-- `GET /api/state`（返回 `{ onboarded, staff_id, traits_vector, preferences }`，新标签页/挂件点击打开直达工作台）· `POST /api/state/reset`（「炒了他」清空入职态）
-- `GET /api/permissions` · `POST /api/permissions/{screen|camera|mic|accessibility}` · `POST /api/permissions/open-settings`（配合 `desktop/os_permissions.py` 使用）
-- `POST /api/perception/capture`（截图提问触发后端抓屏）
-- `GET /api/personas` · `PATCH /api/personas/{id}/traits` · `POST /api/personas/{id}/reject`
-- `GET /api/sessions/latest`
-- `GET /api/tasks` · `POST /api/tasks` · `PATCH /api/tasks/{id}`（后端显式拒绝时自动回滚）
-- `GET /api/memory?layer=&q=` · `POST /api/memory` · `PATCH /api/memory/{id}` · `DELETE /api/memory/{id}`
-- `GET /api/privacy/audit?limit=50` · `GET /api/privacy/audit/{id}/diff` · `DELETE /api/privacy/audit/{id}/mappings`
-- `GET /api/policy` · `PATCH /api/policy`
-- `PATCH /api/preferences`（勿扰时段 / 称呼 / 挂件位置）
+预览默认也使用 5173，启动前先结束同端口开发服务。用 ⌘/Ctrl + K 打开命令面板，Esc 可中断当前文字输出或通话。
 
-### WebSocket `/ws` 事件
-支持 `state` / `intent` / `asr.partial` / `asr.final` / `llm.delta` / `llm.done` / `task.update` / `memory.write` / `privacy.request` / `proactive.suggest`。前端向后端发送 `{ "type": "chat.send", ... }` 与 `{ "type": "interrupt" }`。
+## 公网子路径
 
-### 实时感知上行 WebSocket `/ws/perception`
-全局单例 `src/lib/perception.ts`（内联 Web Worker 定时器抗后台节流），切页或收起面板后仍持续传输：
-```jsonc
-// 摄像头 / 桌面截图（默认 1s 一帧，JPEG 压缩）
-{ "type": "perception.frame", "channel": "camera" | "screen", "ts": 1734580000000, "mime": "image/jpeg", "width": 640, "height": 480, "data": "<base64>" }
+在 `web` 目录中用 `VITE_PUBLIC_N1X=1 npm run build -- --base=/deskstaff/` 生成公网版。此版本面向 N1X 的 Python 3.10 转写服务，麦克风分句使用 IMA 压缩，工作台隐藏本机调试台入口。常规 `npm run dev` 和 `npm run build` 继续使用 PCM16。
 
-// 麦克风实时音频（PCM16, 16kHz 单声道）
-{ "type": "perception.audio", "ts": 1734580000000, "sample_rate": 16000, "format": "pcm16", "data": "<base64>" }
-```
+将 `dist` 放在相同的 HTTPS 子路径下。该路径及下列转发都需登录保护。过滤非本站 Origin，转发时移除浏览器的 Authorization 和 Cookie。
 
-## 快捷键
-- `⌘ / Ctrl + K`：命令面板
-- `Esc`：立即打断当前输出（≤ 120ms）
-- `⌘ / Ctrl + Enter`：会话发送
-- `← / →`：简历筛选左滑淘汰 / 右滑面试
+| 相对子路径 | 目标 |
+| --- | --- |
+| `api/chief/dashboard/*`、`api/chief/health` | Chief 对应接口 |
+| `api/chief/stream`、`api/chief/chat/stream`、`api/chief/memory/consolidate` | Chief 对应接口，关闭 SSE 缓冲 |
+| `ws/perception` | MiniCPM 的 `/ws`，启用 WebSocket 升级 |
+
+反向代理只需对外提供上述工作台能力。保留开发者控制台、系统权限桥和模型端口在内网。公网与本地实例可以用 `--db` 分别指定数据库。单个实例中所有访问者共用同一份长期记忆。

@@ -880,7 +880,9 @@ class MemoryStore:
                 return []
             # Embed the query first so a changed service dimension is detected
             # before any cosine is computed, then repair the index once.
-            query_vec = self._embed_texts([query])[0] if query else []
+            instruction = getattr(self.embedder, "query_instruction", "")
+            query_text = f"Instruct: {instruction}\nQuery:{query}" if instruction else query
+            query_vec = self._embed_texts([query_text])[0] if query else []
             if query:
                 stats = self.vector_index.statistics(signature, len(query_vec))
                 if stats["mismatched_vectors"]:

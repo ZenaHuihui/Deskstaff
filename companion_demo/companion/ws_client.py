@@ -338,7 +338,7 @@ def connect_websocket(url: str, headers: dict | None = None, timeout: float = 15
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise WebSocketTimeout("WebSocket 握手超时")
-            sock.settimeout(min(0.5, max(0.02, remaining)))
+            sock.settimeout(remaining)
             chunk = sock.recv(4096)
             if not chunk:
                 raise WebSocketError("WebSocket 握手期间连接被关闭")

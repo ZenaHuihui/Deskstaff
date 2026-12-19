@@ -17,11 +17,11 @@ from companion.server import create_server
 
 
 class ChiefHarness:
-    def __init__(self):
+    def __init__(self, config_name="chief.mock.json"):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.db_path = Path(self.tmp.name) / "chief.db"
         self.data_dir = Path(self.tmp.name) / "artifacts"
-        config = load_config(PROJECT_ROOT / "config" / "chief.mock.json")
+        config = load_config(PROJECT_ROOT / "config" / config_name)
         config = deep_merge(config, {
             "agent": {"mock_initial_delay_ms": 0, "mock_chunk_delay_ms": 0},
             "chief": {
@@ -54,7 +54,8 @@ class ChiefHarness:
                     return response.status, json.loads(raw.decode("utf-8"))
                 return response.status, raw.decode("utf-8", errors="replace")
         except urllib.error.HTTPError as exc:
-            raw = exc.read().decode("utf-8", errors="replace")
+            with exc:
+                raw = exc.read().decode("utf-8", errors="replace")
             try:
                 return exc.code, json.loads(raw)
             except json.JSONDecodeError:

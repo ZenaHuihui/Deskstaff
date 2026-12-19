@@ -112,6 +112,14 @@ class ChiefTaskMixin:
         return out
 
     def _plan_system_prompt(self, allowed_caps: list[str]) -> str:
+        if self.persona_engine.engine_name == "vector":
+            # Keep the complete plan within the short-generation limit of the N1X API.
+            return (
+                '负责规划工作步骤。只输出一个 JSON 对象，不加说明。'
+                '本地任务输出 {"steps":[{"capability":"local.summarize"},{"capability":"local.commit"}]}。'
+                '仅当需要外部调研且权限允许时，在 steps 开头增加 {"capability":"external.research"}。'
+                '允许使用的能力为 ' + ", ".join(allowed_caps)
+            )
         caps = "\n".join(
             f"- {c}: {CAPABILITIES[c]['title']}（{CAPABILITIES[c]['level']}）" for c in allowed_caps if c in CAPABILITIES
         )
@@ -265,6 +273,7 @@ class ChiefTaskMixin:
                 "persona_id": task["persona_id"], "planner_source": task.get("planner_source") or "model",
                 "created_at": task["created_at"], "updated_at": task["updated_at"],
                 "completed_at": task.get("completed_at"), "error": task.get("error") or "",
+                "result_preview": (task.get("result_text") or "")[:200],
                 "step_count": len(steps),
                 "steps_done": sum(1 for s in steps if s["state"] == "COMPLETED"),
                 "pending_approvals": int(pending),
@@ -335,7 +344,7 @@ class ChiefTaskMixin:
         self._emit("approval.created", {"approval_id": approval_id, "task_id": task["id"]}, task_id=task["id"])
         return self._approval_public(self._approval_row(approval_id))
 
-    def _create_task(self, session: dict, persona_id: str, message: str, intent: dict) -> dict:
+    def _create_task(self, session: dict, persona_id: str, message: str, intent: dict, personality=None) -> dict:
         task_id = _new_id("task")
         stamp = now_iso()
         title = message if len(message) <= 30 else message[:29] + "…"
@@ -351,6 +360,8 @@ class ChiefTaskMixin:
             steps, source = self._plan_task(message, persona_id)
             ext_agent = None
             if any(step["capability"] == "external.research" for step in steps):
+                if self._meta_get("dashboard.policy") == '"deny"':
+                    raise ValueError("工作台已禁止外部委派")
                 ext_agent = self._select_agent("public-research", message)
             with self.lock:
                 for index, step in enumerate(steps, start=1):
@@ -362,7 +373,7 @@ class ChiefTaskMixin:
                     )
                 self.conn.execute(
                     "UPDATE chief_tasks SET plan_json=?, planner_source=?, updated_at=? WHERE id=?",
-                    (json.dumps({"steps": steps}, ensure_ascii=False), source, now_iso(), task_id),
+                    (json.dumps({"steps": steps, "personality": personality}, ensure_ascii=False), source, now_iso(), task_id),
                 )
                 self.conn.commit()
             self._emit("task.planned", {"task_id": task_id, "planner_source": source, "steps": len(steps)}, task_id=task_id)
@@ -373,7 +384,7 @@ class ChiefTaskMixin:
                 task = self._task_row(task_id)
                 egress = self._prepare_egress(task, ext_step, ext_agent)
                 grant = self._active_grant(ext_agent["id"], egress["skill_id"])
-                if not grant:
+                if not grant or self._meta_get("dashboard.policy") == '"ask"':
                     pending_approval = self._create_approval(task, ext_step, ext_agent, egress)
             if pending_approval:
                 self._set_task_state(task_id, "AWAITING_APPROVAL")

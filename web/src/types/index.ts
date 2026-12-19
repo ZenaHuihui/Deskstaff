@@ -141,6 +141,8 @@ export interface TaskItem {
   blockedReason?: string
   dueLabel?: string
   priority: 'high' | 'normal' | 'low'
+  managed?: boolean
+  planner?: string
   artifactPath?: string
   updatedAt: string
 }
@@ -208,7 +210,7 @@ export interface WsEvent {
 
 export interface HealthInfo {
   ok: boolean
-  mode: 'live' | 'mock'
+  mode: 'live' | 'offline'
   model: string
   engine: string
   vramUsedGb: number
@@ -243,4 +245,20 @@ export interface BackendPermissionsResponse {
   ok: boolean
   platform: string
   permissions: Record<OsPermissionChannel, OsPermissionEntry>
+}
+
+export interface AdaptiveProfile {
+  staff_id: string
+  generation: string
+  version: number
+  traits_vector: PersonaTraitsVector
+  baseline: PersonaTraitsVector
+  learning: boolean
+  call_memory: boolean
+  changes: Array<{
+    time: string
+    kind: string
+    delta: Partial<PersonaTraitsVector>
+    reason: string
+  }>
 }

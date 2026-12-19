@@ -283,6 +283,9 @@ def build_chief_adapters(config: dict):
     if provider == "mock":
         from .chief_mock import ChiefMockAdapter
         return ChiefMockAdapter("realtime", config), ChiefMockAdapter("offline", config)
+    if provider == "hackson":
+        from .hackson_model import HacksonAdapter
+        return HacksonAdapter("realtime", config), HacksonAdapter("offline", config)
     if is_minicpm_provider(provider):
         return build_minicpm_adapter("realtime", config), build_minicpm_adapter("offline", config)
     if provider in {"openai", "openai_compatible", "local"}:
@@ -313,8 +316,10 @@ class ChiefBase:
         if not persona_dir.is_absolute():
             persona_dir = (PROJECT_ROOT / persona_dir).resolve()
         self.persona_registry = PersonaRegistry(custom_dir=persona_dir)
-        self.persona_engine = build_persona_engine("prompt", registry=self.persona_registry)
         self.realtime_adapter, self.offline_adapter = build_chief_adapters(config)
+        profiles = getattr(self.realtime_adapter, "profiles", None)
+        self.persona_engine = build_persona_engine(
+            "vector" if profiles else "prompt", profiles=profiles, registry=self.persona_registry)
         self._task_cancels: dict[str, threading.Event] = {}
         self._seed_warning = ""
         self._seed_chief_memories()
@@ -419,7 +424,7 @@ class ChiefBase:
         active = self.get_active_persona_id()
         out = []
         for card in self.persona_registry.cards():
-            out.append({**card.public(), "active": card.id == active})
+            out.append({**self.persona_engine.public(card.id), "active": card.id == active})
         return out
 
     def persona_catalog(self) -> dict:
@@ -447,7 +452,7 @@ class ChiefBase:
 
     def get_persona_spec(self, persona_id: str) -> dict:
         card = self.persona_registry.get(persona_id, fallback=False)
-        return {"persona": card.public(), "spec": card.to_spec()}
+        return {"persona": self.persona_engine.public(card.id), "spec": card.to_spec()}
 
     def save_custom_persona(self, spec: dict, persona_id: str | None = None) -> dict:
         if not isinstance(spec, dict):
@@ -460,7 +465,7 @@ class ChiefBase:
         self._emit("persona.custom_saved", {"persona_id": card.id, "name": card.name})
         if was_active:
             self._emit("persona.updated", {"active_persona_id": card.id})
-        return {"persona": {**card.public(), "active": was_active}, "spec": card.to_spec()}
+        return {"persona": {**self.persona_engine.public(card.id), "active": was_active}, "spec": card.to_spec()}
 
     def delete_custom_persona(self, persona_id: str) -> dict:
         was_active = self.get_active_persona_id() == persona_id
@@ -484,7 +489,7 @@ class ChiefBase:
             self.conn.execute("UPDATE chief_sessions SET persona_id=?, updated_at=? WHERE id='main'", (persona_id, now_iso()))
             self.conn.commit()
         self._emit("persona.updated", {"active_persona_id": persona_id})
-        return {"active_persona_id": persona_id, "persona": self.persona_registry.get(persona_id).public()}
+        return {"active_persona_id": persona_id, "persona": self.persona_engine.public(persona_id)}
 
     def list_trials(self) -> list[dict]:
         with self.lock:
@@ -515,7 +520,7 @@ class ChiefBase:
         return {
             "trial": {"id": trial_id, "kind": "trial", "title": f"试聘 · {card.name}", "persona_id": persona_id,
                       "status": "active", "created_at": stamp, "message_count": 0, "persona_name": card.name},
-            "persona": card.public(),
+            "persona": self.persona_engine.public(persona_id),
         }
 
     def _trial(self, trial_id: str) -> dict:
@@ -536,7 +541,7 @@ class ChiefBase:
             self.conn.commit()
         self._meta_set("active_persona_id", trial["persona_id"])
         self._emit("trial.adopted", {"trial_id": trial_id, "persona_id": trial["persona_id"]})
-        return {"active_persona_id": trial["persona_id"], "trial_id": trial_id, "persona": self.persona_registry.get(trial["persona_id"]).public()}
+        return {"active_persona_id": trial["persona_id"], "trial_id": trial_id, "persona": self.persona_engine.public(trial["persona_id"])}
 
     def eliminate_trial(self, trial_id: str) -> dict:
         self._trial(trial_id)
@@ -632,10 +637,10 @@ class ChiefBase:
             "warnings": warnings,
             "persona": {
                 "active_id": active_id,
-                "active": self.persona_registry.get(active_id).public(),
+                "active": self.persona_engine.public(active_id),
                 "engine": self.persona_engine.engine_name,
+                "engine_note": self.persona_engine.note,
                 "protocol": PERSONA_SCHEMA,
-                "engine_note": "V0.3 人格采用标准协议 chief.persona/v1（提示词引擎 PromptPersonaEngine）；支持自定义 JSON 人格；Persona Vector 引擎为后续扩展。",
             },
             "realtime": self.realtime_capabilities() if hasattr(self, "realtime_capabilities") else {},
             "config": {

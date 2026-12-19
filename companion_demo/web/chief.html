@@ -30,7 +30,7 @@
       <div class="side-row"><span>主模型</span><b id="side-model">—</b></div>
       <div class="side-row"><span>Embedding</span><b id="side-embed">—</b></div>
       <div class="side-row"><span>当前人格</span><b id="side-persona">—</b></div>
-      <div class="side-row"><span>人格引擎</span><b>提示词（Vector 预留）</b></div>
+      <div class="side-row"><span>人格引擎</span><b id="side-engine">—</b></div>
       <a class="side-link" href="/" target="_blank" rel="noopener">打开旧版陪伴 Demo →</a>
     </div>
   </aside>
@@ -294,7 +294,7 @@
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><div><h3>Embedding 选型与本地化路径</h3><span class="muted">同一 /v1/embeddings 契约：远程换成 base_url 与 model 即可切到本地服务</span></div></div>
+        <div class="panel-head"><div><h3>嵌入与记忆检索</h3><span class="muted">向量服务使用 /v1/embeddings 接口</span></div></div>
         <div id="embedding-catalog" class="catalog"></div>
       </div>
       <div class="panel">

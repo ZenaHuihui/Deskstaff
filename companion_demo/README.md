@@ -1,6 +1,8 @@
 # 幕僚 · Chief of Staff 开发者控制台（含旧版陪伴 Demo）
 
-一个**零第三方依赖、可本地运行、全链路可观察**的开发后端 + 开发者控制台。
+> 使用本机 N1X 时请先读 [本地模型、五维人格和 RAG 联调说明](docs/N1X.md)。启动命令为 `data/asr-venv/bin/python run_chief.py --config config/chief.n1x.json`，访问 [本机控制台](http://127.0.0.1:8788/chief)。下文的远程模型和提示词人格说明适用于原版配置。
+
+这里是开发后端和调试控制台。用户界面见 [React 工作台](../web/README.md)。
 
 > **产品形态（重要）**：本仓库 `web/` 下的 `/chief`（含「后台调试台」页签 `/chief/debug`）以及旧版 `/` **全部只是开发者控制台**，只用于开发、联调、观察与验收，不是用户级产品前端。**真正的用户级前端/客户端是独立程序**（桌面应用、Web 客户端、Tauri 壳、移动端等），直接调用本后端的 HTTP / SSE 接口；接入契约见 **[docs/CLIENT_API.md](docs/CLIENT_API.md)**，机器可读版本为 `GET /api/chief/client-contract`，CORS 默认放行本机回环来源与 Tauri 来源。
 

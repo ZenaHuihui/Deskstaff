@@ -144,6 +144,8 @@ class ChiefExecMixin:
         return self._update_job(job_id, progress_message="已收到用户补充信息，继续执行外部任务")
 
     def _execute_external(self, task: dict, step: dict, cancel_event: threading.Event) -> None:
+        if self._meta_get("dashboard.policy") == '"deny"':
+            raise RuntimeError("工作台已禁止外部委派")
         try:
             args = json.loads(step.get("args_json") or "{}")
         except json.JSONDecodeError:
@@ -371,10 +373,13 @@ class ChiefExecMixin:
             "chief_role": "compose",
             "objective": task["objective"],
             "persona_id": task["persona_id"],
-            "persona": self.persona_registry.get(task["persona_id"]).public(),
+            "persona": self.persona_engine.public(task["persona_id"]),
             "external_artifacts": external_ctx,
             "memory_hits": hits,
         }
+        personality = json.loads(task.get("plan_json") or "{}").get("personality")
+        if personality:
+            context["personality"] = personality
         try:
             text = self._stream_text(self.realtime_adapter, messages, context)
         except Exception as exc:  # noqa: BLE001

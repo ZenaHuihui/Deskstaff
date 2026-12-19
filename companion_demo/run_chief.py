@@ -70,6 +70,9 @@ def main():
 
     host = config["server"].get("host", "127.0.0.1")
     port = int(config["server"].get("port", 8765))
+    if config["model"]["provider"] == "hackson":
+        from companion.call_asr import prewarm
+        threading.Thread(target=prewarm, name="call-asr", daemon=True).start()
     demo_agent = DemoResearchAgent()
     try:
         httpd = create_server(legacy, host=host, port=port, verbose=args.verbose, chief=chief, demo_agent=demo_agent,
@@ -92,11 +95,14 @@ def main():
     print(f"  控制台   : {url}")
     print(f"  传统页   : http://{display_host}:{actual_port}/")
     print(f"  主模型   : {status['model']['provider']} · {status['model']['display_name']}")
-    if status["model"]["provider"] != "mock":
+    if realtime.get("api_key_required") is False:
+        print(f"            adapter={realtime['adapter']} endpoint={realtime['endpoint']}")
+    elif status["model"]["provider"] != "mock":
         print(f"            adapter={realtime.get('adapter')} model={realtime.get('model')} "
               f"api_key={'已配置(' + str(realtime.get('api_key_source')) + ')' if realtime.get('api_key_configured') else '未配置'}")
+    key_status = "无需" if not embedding.get("api_key_required", True) else ("已配置" if embedding.get("api_key_configured") else "未配置")
     print(f"  Embedding: {embedding.get('provider')} · {embedding.get('model')} · mode={embedding.get('mode')} "
-          f"api_key={'已配置' if embedding.get('api_key_configured', True) else '未配置'}")
+          f"api_key={key_status}")
     print(f"  人格     : {status['persona']['active_id']}（{status['persona'].get('protocol', 'chief.persona/v1')} · {status['persona']['engine']} 引擎）")
     realtime_info = chief.realtime_capabilities()
     print(f"  实时双工 : modes={','.join(realtime_info['modes'])} transport={realtime_info['transport']} "
