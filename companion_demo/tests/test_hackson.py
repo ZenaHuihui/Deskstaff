@@ -89,6 +89,32 @@ class HacksonTests(unittest.TestCase):
         for forbidden in (*AXES, "ENFP", "幽默型", "阿豆"):
             self.assertNotIn(forbidden, text)
 
+    def test_custom_persona_uses_named_vector_not_card_prompt(self):
+        chief = self.app.chief
+        spec = chief.persona_registry.export_spec("linyan")
+        spec.update(id="test-helper", name="仅供卡片展示")
+        spec["engine"]["persona_vector_id"] = "adou"
+        persona = chief.save_custom_persona(spec)["persona"]
+        self.assertEqual(persona["persona_engine"], "vector")
+        self.assertEqual(persona["persona_vector_id"], "adou")
+        chief.set_active_persona(spec["id"])
+        code, result = self.app.request("POST", "/api/chief/chat", {"message": "你好"})
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["inference"]["personality"], self.app.config["model"]["profiles"]["adou"])
+        self.assertNotIn(spec["name"], str(self.worker.sent))
+
+    def test_unmapped_custom_card_accepts_explicit_vector(self):
+        chief = self.app.chief
+        spec = chief.persona_registry.export_spec("linyan")
+        spec.update(id="unmapped-helper")
+        chief.save_custom_persona(spec)
+        active = chief.set_active_persona(spec["id"])["persona"]
+        self.assertEqual(active["persona_vector_id"], "linyan")
+        profile = dict.fromkeys(AXES, 0.63)
+        code, result = self.app.request("POST", "/api/chief/chat", {"message": "你好", "personality": profile})
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["inference"]["personality"], profile)
+
     def test_offline_and_planner_are_neutral(self):
         for mode in ("plan", "memory"):
             worker = FakeWorker()

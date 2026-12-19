@@ -5,6 +5,7 @@ data/*.db-*
 data/*.pid
 data/*.log
 data/chief/
+data/personas/
 .env
 .venv/
 

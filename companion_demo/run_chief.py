@@ -75,7 +75,8 @@ def main():
         threading.Thread(target=prewarm, name="call-asr", daemon=True).start()
     demo_agent = DemoResearchAgent()
     try:
-        httpd = create_server(legacy, host=host, port=port, verbose=args.verbose, chief=chief, demo_agent=demo_agent)
+        httpd = create_server(legacy, host=host, port=port, verbose=args.verbose, chief=chief, demo_agent=demo_agent,
+                              cors_origins=config["server"].get("cors_origins"))
     except OSError as exc:
         chief.close()
         legacy.close()
@@ -89,7 +90,7 @@ def main():
     realtime = status["model"]["realtime"]
     embedding = status["embedding"]
     print("=" * 72)
-    print("  幕僚 · Chief of Staff 开发者控制台")
+    print("  幕僚 · Chief of Staff 开发者控制台  v0.3")
     print("=" * 72)
     print(f"  控制台   : {url}")
     print(f"  传统页   : http://{display_host}:{actual_port}/")
@@ -102,7 +103,10 @@ def main():
     key_status = "无需" if not embedding.get("api_key_required", True) else ("已配置" if embedding.get("api_key_configured") else "未配置")
     print(f"  Embedding: {embedding.get('provider')} · {embedding.get('model')} · mode={embedding.get('mode')} "
           f"api_key={key_status}")
-    print(f"  人格     : {status['persona']['active_id']}（{status['persona']['engine']}）")
+    print(f"  人格     : {status['persona']['active_id']}（{status['persona'].get('protocol', 'chief.persona/v1')} · {status['persona']['engine']} 引擎）")
+    realtime_info = chief.realtime_capabilities()
+    print(f"  实时双工 : modes={','.join(realtime_info['modes'])} transport={realtime_info['transport']} "
+          f"(audio≤{realtime_info['api_limits']['audio']}s / video≤{realtime_info['api_limits']['video']}s)")
     for warning in status.get("warnings") or []:
         print(f"  ! 提示   : {warning}")
     print("  按 Ctrl+C 结束服务")

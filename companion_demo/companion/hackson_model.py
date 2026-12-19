@@ -125,7 +125,8 @@ class HacksonAdapter:
         blocks, images = _inputs(messages, role)
         start = {"op": "start", "mode": "fast"}
         if self.channel == "realtime" and role != "plan":
-            profile = self.profiles[context.get("persona_id") or self.default_id]
+            vector_id = (context.get("persona") or {}).get("persona_vector_id")
+            profile = self.profiles[vector_id or context.get("persona_id") or self.default_id]
             start["personality"] = check_profile(context.get("personality", profile))
         use_http = self.stream_url and len(blocks) == 1 and not images and cancel_event is None
         events = (self._sse(start, blocks[0]) if use_http else

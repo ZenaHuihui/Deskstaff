@@ -19,7 +19,6 @@ from .a2a import (
 )
 from .chief_base import _new_id, now_iso
 from .demo_agent import build_agent_card, DemoResearchAgent
-from .personas import get_persona
 
 
 def _future_iso(seconds: int) -> str:

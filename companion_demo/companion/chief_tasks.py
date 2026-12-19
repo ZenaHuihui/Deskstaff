@@ -10,7 +10,6 @@ import uuid
 from .a2a import A2AClient, A2AError, build_message, scan_and_redact, sha256_hex
 from .chief_a2a import _future_iso, _is_past
 from .chief_base import CAPABILITIES, _new_id, now_iso
-from .personas import get_persona
 
 FINAL_TASK_STATES = {"COMPLETED", "FAILED", "CANCELED", "EXPIRED", "GATE_DENIED"}
 _ALLOWED_PLAN_CAPS = {"local.summarize", "local.commit", "local.organize", "external.research"}
@@ -137,7 +136,7 @@ class ChiefTaskMixin:
         )
 
     def _plan_task(self, message: str, persona_id: str) -> tuple[list[dict], str]:
-        card = get_persona(persona_id)
+        card = self.persona_registry.get(persona_id)
         allowed = [c for c in card.tool_allowlist if c in _ALLOWED_PLAN_CAPS]
         if "local.summarize" not in allowed:
             allowed.append("local.summarize")

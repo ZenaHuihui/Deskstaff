@@ -11,9 +11,11 @@ import base64
 import hashlib
 import json
 import os
+import select
 import socket
 import ssl
 import struct
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -25,10 +27,37 @@ class WebSocketError(RuntimeError):
 
 
 class WebSocketClosed(WebSocketError):
-    def __init__(self, code: int | None = None, reason: str = ""):
+    def __init__(self, code: int | None = None, reason: str = "", *, raw_code: int | None = None,
+                 valid_code: bool = True):
         self.code = code
         self.reason = reason
-        super().__init__(f"WebSocket 已关闭（code={code}, reason={reason or '无'}）")
+        self.raw_code = raw_code if raw_code is not None else code
+        self.valid_code = valid_code
+        if not valid_code:
+            text = f"WebSocket 已关闭（远端关闭，非标准关闭码 {self.raw_code}，{reason or '无原因'}）"
+        elif code is None:
+            text = f"WebSocket 已关闭（远端关闭，无状态码，{reason or '无原因'}）"
+        else:
+            text = f"WebSocket 已关闭（code={code}, reason={reason or '无'}）"
+        super().__init__(text)
+
+
+def _safe_close_reason(raw: bytes) -> tuple[str, bool]:
+    """Return (display_reason, looks_text). Binary/base64 blobs are summarised, never dumped."""
+    if not raw:
+        return "", True
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return f"<binary {len(raw)} bytes>", False
+    if len(text) > 300:
+        return f"<non-text reason {len(raw)} bytes>", False
+    printable = sum(1 for ch in text if ch.isprintable() or ch in "\t ")
+    if printable / max(1, len(text)) < 0.8:
+        return f"<non-text reason {len(raw)} bytes>", False
+    if len(text) >= 16 and all(ch.isalnum() or ch in "+/=-_" for ch in text):
+        return f"<non-text reason {len(raw)} bytes>", False
+    return text, True
 
 
 class WebSocketTimeout(WebSocketError):
@@ -42,10 +71,29 @@ class WebSocketCancelled(WebSocketError):
 class WebSocketConnection:
     def __init__(self, sock: socket.socket, buffered: bytes = b""):
         self.sock = sock
+        try:
+            # Non-blocking I/O + explicit select deadlines. Never mutate the socket
+            # timeout from the reader thread: the writer shares this socket and a
+            # leftover 0.25s read timeout makes sendall fail on normal backpressure.
+            self.sock.setblocking(False)
+        except Exception:  # noqa: BLE001
+            pass
         self._buffer = bytearray(buffered)
         self._closed = False
+        self._send_lock = threading.Lock()
+        self.send_timeout_seconds = 60.0
+        self.frame_timeout_seconds = 60.0
 
     # ------------------------------------------------------------ low level
+    def _ssl_pending(self) -> int:
+        pending = getattr(self.sock, "pending", None)
+        if pending is None:
+            return 0
+        try:
+            return int(pending())
+        except Exception:  # noqa: BLE001
+            return 0
+
     def _read_exact(self, n: int, deadline: float, cancel_event=None) -> bytes:
         while len(self._buffer) < n:
             if cancel_event is not None and cancel_event.is_set():
@@ -53,11 +101,20 @@ class WebSocketConnection:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise WebSocketTimeout("读取 WebSocket 帧超时")
-            self.sock.settimeout(min(0.25, max(0.02, remaining)))
+            wait = min(0.25, remaining)
+            if self._ssl_pending() <= 0:
+                try:
+                    readable, _, _ = select.select([self.sock], [], [], wait)
+                except (OSError, ValueError) as exc:
+                    raise WebSocketClosed(None, "连接已失效") from exc
+                if not readable:
+                    continue
             try:
                 chunk = self.sock.recv(65536)
-            except (socket.timeout, TimeoutError, ssl.SSLWantReadError):
+            except (BlockingIOError, InterruptedError, ssl.SSLWantReadError, ssl.SSLWantWriteError):
                 continue
+            except OSError as exc:
+                raise WebSocketClosed(None, "连接被远端关闭") from exc
             if not chunk:
                 raise WebSocketClosed(None, "连接被远端关闭")
             self._buffer.extend(chunk)
@@ -65,9 +122,39 @@ class WebSocketConnection:
         del self._buffer[:n]
         return data
 
-    def _send_frame(self, opcode: int, payload: bytes) -> None:
-        if self._closed:
-            raise WebSocketError("WebSocket 已关闭，无法发送帧")
+    def _send_all(self, data: bytes) -> None:
+        view = memoryview(data)
+        offset = 0
+        deadline = time.monotonic() + max(1.0, float(self.send_timeout_seconds))
+        while offset < len(view):
+            if self._closed:
+                raise WebSocketError("WebSocket 已关闭，无法发送帧")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise WebSocketTimeout("发送 WebSocket 帧超时")
+            try:
+                _, writable, _ = select.select([], [self.sock], [], min(0.25, remaining))
+            except (OSError, ValueError) as exc:
+                raise WebSocketError(f"WebSocket 连接不可写：{type(exc).__name__}") from exc
+            if not writable:
+                continue
+            try:
+                sent = self.sock.send(view[offset:])
+            except (BlockingIOError, InterruptedError, ssl.SSLWantWriteError):
+                continue
+            except ssl.SSLWantReadError:
+                try:
+                    select.select([self.sock], [], [], min(0.05, max(0.0, deadline - time.monotonic())))
+                except (OSError, ValueError):
+                    pass
+                continue
+            except OSError as exc:
+                raise WebSocketError(f"发送 WebSocket 帧失败：{exc}") from exc
+            if sent <= 0:
+                raise WebSocketError("发送 WebSocket 帧失败：对端不可写")
+            offset += sent
+
+    def _send_frame(self, opcode: int, payload: bytes, lock_timeout: float | None = None) -> None:
         header = bytearray()
         header.append(0x80 | (opcode & 0x0F))  # FIN + opcode
         length = len(payload)
@@ -82,7 +169,19 @@ class WebSocketConnection:
         mask = os.urandom(4)
         header.extend(mask)
         masked = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
-        self.sock.sendall(bytes(header) + masked)
+        frame = bytes(header) + masked
+        if lock_timeout is None:
+            acquired = self._send_lock.acquire()
+        else:
+            acquired = self._send_lock.acquire(timeout=lock_timeout)
+        if not acquired:
+            raise WebSocketTimeout("等待发送锁超时")
+        try:
+            if self._closed:
+                raise WebSocketError("WebSocket 已关闭，无法发送帧")
+            self._send_all(frame)
+        finally:
+            self._send_lock.release()
 
     def send_text(self, text: str) -> None:
         self._send_frame(0x1, str(text).encode("utf-8"))
@@ -92,60 +191,91 @@ class WebSocketConnection:
 
     def send_close(self, code: int = 1000) -> None:
         try:
-            self._send_frame(0x8, struct.pack("!H", code))
+            self._send_frame(0x8, struct.pack("!H", code), lock_timeout=0.3)
         except Exception:  # noqa: BLE001 - best effort close
             pass
 
     def recv_text(self, deadline: float | None = None, cancel_event=None) -> str:
-        """Return the next complete text message, handling ping/close internally."""
+        """Return the next complete text message, handling ping/close internally.
+
+        ``deadline`` only bounds the idle wait for the *start* of a message. Once the
+        two header bytes of a frame are consumed, the payload (and continuation
+        fragments) are read to completion under ``frame_timeout_seconds``; raising
+        the idle timeout mid-frame used to leave the byte stream desynchronised, so
+        remaining bytes of a large audio payload were misread as frame headers /
+        bogus close frames exactly while the model was producing audio output.
+        """
         if deadline is None:
             deadline = time.monotonic() + 30.0
         fragments: list[bytes] = []
+        frame_deadline: float | None = None
         while True:
-            first = self._read_exact(2, deadline, cancel_event)
+            header_deadline = frame_deadline if frame_deadline is not None else deadline
+            first = self._read_exact(2, header_deadline, cancel_event)
+            if frame_deadline is None:
+                frame_deadline = time.monotonic() + max(5.0, float(self.frame_timeout_seconds))
             b1, b2 = first[0], first[1]
             fin = bool(b1 & 0x80)
             opcode = b1 & 0x0F
             masked = bool(b2 & 0x80)
             length = b2 & 0x7F
-            if length == 126:
-                length = struct.unpack("!H", self._read_exact(2, deadline, cancel_event))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self._read_exact(8, deadline, cancel_event))[0]
-            if length > 32 * 1024 * 1024:
-                raise WebSocketError("WebSocket 帧过大")
-            mask = self._read_exact(4, deadline, cancel_event) if masked else b""
-            payload = self._read_exact(length, deadline, cancel_event) if length else b""
+            try:
+                if length == 126:
+                    length = struct.unpack("!H", self._read_exact(2, frame_deadline, cancel_event))[0]
+                elif length == 127:
+                    length = struct.unpack("!Q", self._read_exact(8, frame_deadline, cancel_event))[0]
+                if length > 32 * 1024 * 1024:
+                    raise WebSocketError("WebSocket 帧过大")
+                mask = self._read_exact(4, frame_deadline, cancel_event) if masked else b""
+                payload = self._read_exact(length, frame_deadline, cancel_event) if length else b""
+            except WebSocketTimeout as exc:
+                # A mid-frame timeout corrupts framing; surface it as a fatal
+                # connection error (not the retryable idle WebSocketTimeout).
+                raise WebSocketError("WebSocket 帧读取超时，连接帧流已失效") from exc
             if masked:
                 payload = bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
 
             if opcode == 0x8:  # close
-                code, reason = None, ""
+                raw_code, reason = None, ""
                 if len(payload) >= 2:
-                    code = struct.unpack("!H", payload[:2])[0]
-                    reason = payload[2:].decode("utf-8", errors="replace")
-                self._closed = True
+                    raw_code = struct.unpack("!H", payload[:2])[0]
+                    reason, _looks_text = _safe_close_reason(payload[2:])
+                valid_code = (
+                    raw_code is not None and 1000 <= raw_code <= 4999
+                    and raw_code not in {1004, 1005, 1006, 1015}
+                )
                 try:
                     self.send_close()
                 except Exception:  # noqa: BLE001
                     pass
-                raise WebSocketClosed(code, reason)
+                self._closed = True
+                raise WebSocketClosed(raw_code if valid_code else None, reason,
+                                      raw_code=raw_code, valid_code=valid_code)
             if opcode == 0x9:  # ping
                 try:
                     self._send_frame(0xA, payload)
                 except Exception:  # noqa: BLE001
                     pass
+                if not fragments:
+                    frame_deadline = None
                 continue
             if opcode == 0xA:  # pong
+                if not fragments:
+                    frame_deadline = None
                 continue
             if opcode == 0x2:  # binary (not used by this API)
+                if not fragments:
+                    frame_deadline = None
                 continue
             if opcode in (0x1, 0x0):
                 fragments.append(payload)
                 if fin:
                     return b"".join(fragments).decode("utf-8", errors="replace")
+                frame_deadline = time.monotonic() + max(5.0, float(self.frame_timeout_seconds))
                 continue
             # Unknown opcode: ignore rather than desynchronise framing (already consumed payload).
+            if not fragments:
+                frame_deadline = None
 
     def close(self) -> None:
         self._closed = True

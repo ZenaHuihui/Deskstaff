@@ -2,7 +2,8 @@
   "server": {
     "host": "127.0.0.1",
     "port": 8765,
-    "open_browser": true
+    "open_browser": true,
+    "cors_origins": []
   },
   "model": {
     "provider": "minicpm_realtime",
@@ -26,6 +27,25 @@
       "extra_generation": {
         "length_penalty": 1.0
       }
+    },
+    "duplex": {
+      "ws_url_template": "wss://api.modelbest.cn/v1/realtime?mode={mode}&model=MiniCPM-o-4.5-Realtime",
+      "api_key_env": "MAP_API_KEY",
+      "connect_timeout_seconds": 30,
+      "max_queue_wait_seconds": 240,
+      "send_timeout_seconds": 60,
+      "frame_timeout_seconds": 60,
+      "audio_max_seconds": 600,
+      "video_max_seconds": 300,
+      "flush_interval_ms": 120,
+      "audio_window_seconds": 1.0,
+      "audio_partial_flush_seconds": 1.0,
+      "audio_min_interval_ms": 850,
+      "video_frames_per_window": 1,
+      "auto_reconnect": true,
+      "auto_continue": true,
+      "reconnect_max_attempts": 3,
+      "reconnect_delay_ms": 300
     }
   },
   "memory": {
@@ -76,6 +96,7 @@
     "strict_egress": true,
     "demo_agent_enabled": true,
     "default_persona": "linyan",
+    "persona_dir": "data/personas",
     "seed_memories": true,
     "data_dir": "data/chief"
   },

@@ -9,10 +9,16 @@ import time
 import uuid
 from pathlib import Path
 
-from .config import DEFAULT_CONFIG, deep_merge, public_memory_config, public_model_config
+from .config import DEFAULT_CONFIG, PROJECT_ROOT, deep_merge, public_memory_config, public_model_config
 from .embeddings import embedding_provider_catalog
 from .model_adapters import OpenAICompatibleAdapter
-from .personas import DEFAULT_PERSONA_ID, PERSONAS, build_persona_engine, get_persona
+from .personas import (
+    DEFAULT_PERSONA_ID,
+    PERSONA_SCHEMA,
+    PersonaRegistry,
+    PersonaValidationError,
+    build_persona_engine,
+)
 from .remote_model import build_minicpm_adapter, is_minicpm_provider
 
 CAPABILITIES: dict[str, dict] = {
@@ -208,6 +214,23 @@ CREATE TABLE IF NOT EXISTS chief_events (
     task_id TEXT DEFAULT '',
     payload_json TEXT DEFAULT '{}'
 );
+CREATE TABLE IF NOT EXISTS chief_realtime_sessions (
+    id TEXT PRIMARY KEY,
+    mode TEXT NOT NULL,
+    persona_id TEXT DEFAULT '',
+    status TEXT NOT NULL,
+    inputs_json TEXT DEFAULT '{}',
+    config_json TEXT DEFAULT '{}',
+    limits_json TEXT DEFAULT '{}',
+    stats_json TEXT DEFAULT '{}',
+    error TEXT DEFAULT '',
+    close_reason TEXT DEFAULT '',
+    remote_session_id TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    started_at TEXT,
+    closed_at TEXT,
+    transcript TEXT DEFAULT ''
+);
 """
 
 
@@ -288,9 +311,15 @@ class ChiefBase:
         with self.lock:
             self.conn.executescript(SCHEMA)
             self.conn.commit()
+        persona_dir_raw = str(self.chief_cfg.get("persona_dir") or "data/personas")
+        persona_dir = Path(persona_dir_raw)
+        if not persona_dir.is_absolute():
+            persona_dir = (PROJECT_ROOT / persona_dir).resolve()
+        self.persona_registry = PersonaRegistry(custom_dir=persona_dir)
         self.realtime_adapter, self.offline_adapter = build_chief_adapters(config)
         profiles = getattr(self.realtime_adapter, "profiles", None)
-        self.persona_engine = build_persona_engine("vector" if profiles else "prompt", profiles)
+        self.persona_engine = build_persona_engine(
+            "vector" if profiles else "prompt", profiles=profiles, registry=self.persona_registry)
         self._task_cancels: dict[str, threading.Event] = {}
         self._seed_warning = ""
         self._seed_chief_memories()
@@ -376,7 +405,7 @@ class ChiefBase:
 
     def get_active_persona_id(self) -> str:
         pid = self._meta_get("active_persona_id", "") or str(self.chief_cfg.get("default_persona") or DEFAULT_PERSONA_ID)
-        return pid if pid in PERSONAS else DEFAULT_PERSONA_ID
+        return pid if self.persona_registry.exists(pid) else DEFAULT_PERSONA_ID
 
     def _get_session(self, session_id: str) -> dict:
         with self.lock:
@@ -393,10 +422,67 @@ class ChiefBase:
     # --------------------------------------------------------------- personas
     def list_personas(self) -> list[dict]:
         active = self.get_active_persona_id()
-        return [{**self.persona_engine.public(pid), "active": pid == active} for pid in PERSONAS]
+        out = []
+        for card in self.persona_registry.cards():
+            out.append({**self.persona_engine.public(card.id), "active": card.id == active})
+        return out
+
+    def persona_catalog(self) -> dict:
+        return {
+            "protocol": PERSONA_SCHEMA,
+            "personas": self.list_personas(),
+            "active_persona_id": self.get_active_persona_id(),
+            "engine": self.persona_engine.engine_name,
+            "custom_dir": str(self.persona_registry.custom_dir),
+            "invalid_custom": list(self.persona_registry.invalid_custom),
+        }
+
+    def persona_schema(self) -> dict:
+        return {
+            "protocol": PERSONA_SCHEMA,
+            "schema": self.persona_registry.schema(),
+            "example": self.persona_registry.export_spec(DEFAULT_PERSONA_ID),
+            "custom_dir": str(self.persona_registry.custom_dir),
+            "allowed_tools": list(self.persona_registry.get(DEFAULT_PERSONA_ID).tool_allowlist),
+            "docs": "将 *.persona.json 放入 chief.persona_dir 或 POST /api/chief/personas；内置 id（linyan/adou/chenmo）保留。",
+        }
+
+    def validate_persona(self, spec) -> dict:
+        return self.persona_registry.validate(spec)
+
+    def get_persona_spec(self, persona_id: str) -> dict:
+        card = self.persona_registry.get(persona_id, fallback=False)
+        return {"persona": self.persona_engine.public(card.id), "spec": card.to_spec()}
+
+    def save_custom_persona(self, spec: dict, persona_id: str | None = None) -> dict:
+        if not isinstance(spec, dict):
+            raise ValueError("人格定义必须是 JSON 对象")
+        spec = dict(spec)
+        if persona_id is not None:
+            spec["id"] = persona_id
+        card = self.persona_registry.save_custom(spec)
+        was_active = self.get_active_persona_id() == card.id
+        self._emit("persona.custom_saved", {"persona_id": card.id, "name": card.name})
+        if was_active:
+            self._emit("persona.updated", {"active_persona_id": card.id})
+        return {"persona": {**self.persona_engine.public(card.id), "active": was_active}, "spec": card.to_spec()}
+
+    def delete_custom_persona(self, persona_id: str) -> dict:
+        was_active = self.get_active_persona_id() == persona_id
+        deleted = self.persona_registry.delete_custom(persona_id)
+        fallback_id = self.get_active_persona_id() if not was_active or self.persona_registry.exists(persona_id) else DEFAULT_PERSONA_ID
+        if was_active:
+            self._meta_set("active_persona_id", DEFAULT_PERSONA_ID)
+            with self.lock:
+                self.conn.execute("UPDATE chief_sessions SET persona_id=?, updated_at=? WHERE id='main'", (DEFAULT_PERSONA_ID, now_iso()))
+                self.conn.commit()
+            fallback_id = DEFAULT_PERSONA_ID
+            self._emit("persona.updated", {"active_persona_id": fallback_id})
+        self._emit("persona.custom_deleted", {"persona_id": persona_id, "deleted": deleted})
+        return {"persona_id": persona_id, "deleted": deleted, "active_persona_id": fallback_id}
 
     def set_active_persona(self, persona_id: str) -> dict:
-        if persona_id not in PERSONAS:
+        if not self.persona_registry.exists(persona_id):
             raise ValueError("未知的人格 ID")
         self._meta_set("active_persona_id", persona_id)
         with self.lock:
@@ -414,16 +500,16 @@ class ChiefBase:
         out = []
         for row in rows:
             item = dict(row)
-            item["persona_name"] = get_persona(item["persona_id"]).name
+            item["persona_name"] = self.persona_registry.get(item["persona_id"]).name
             out.append(item)
         return out
 
     def start_trial(self, persona_id: str) -> dict:
-        if persona_id not in PERSONAS:
+        if not self.persona_registry.exists(persona_id):
             raise ValueError("未知的人格 ID")
         trial_id = _new_id("trial")
         stamp = now_iso()
-        card = get_persona(persona_id)
+        card = self.persona_registry.get(persona_id)
         with self.lock:
             self.conn.execute(
                 "INSERT INTO chief_sessions(id,kind,title,persona_id,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
@@ -528,13 +614,15 @@ class ChiefBase:
             "jobs": self._count("chief_jobs"),
             "egress_records": self._count("chief_egress_audit"),
             "artifacts": self._count("chief_artifacts"),
+            "realtime_sessions": self._count("chief_realtime_sessions"),
         }
         warnings = list(mem_status.get("warnings") or [])
         if self._seed_warning:
             warnings.append(self._seed_warning)
         return {
             "service": "chief-of-staff-demo",
-            "version": "3.0.0",
+            "version": "0.3.0",
+            "version_label": "v0.3",
             "time": now_iso(),
             "model": {
                 "display_name": model_cfg.get("display_name") or model_cfg.get("provider") or "mock",
@@ -552,7 +640,9 @@ class ChiefBase:
                 "active": self.persona_engine.public(active_id),
                 "engine": self.persona_engine.engine_name,
                 "engine_note": self.persona_engine.note,
+                "protocol": PERSONA_SCHEMA,
             },
+            "realtime": self.realtime_capabilities() if hasattr(self, "realtime_capabilities") else {},
             "config": {
                 "model": public_model_config(self.config),
                 "memory": public_memory_config(self.config),
@@ -565,7 +655,7 @@ class ChiefBase:
 
     def _count(self, table: str, where: str = "") -> int:
         if table not in {"chief_tasks", "chief_approvals", "chief_agents", "chief_grants", "chief_jobs",
-                         "chief_egress_audit", "chief_artifacts", "chief_events"}:
+                         "chief_egress_audit", "chief_artifacts", "chief_events", "chief_realtime_sessions"}:
             return 0
         sql = f"SELECT COUNT(*) AS n FROM {table}" + (f" WHERE {where}" if where else "")
         with self.lock:
