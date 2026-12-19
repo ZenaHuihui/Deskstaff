@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>幕僚 · Chief of Staff — 开发者控制台</title>
+  <link rel="stylesheet" href="/assets/chief.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">幕</div>
+      <div>
+        <h1>幕僚 <span>Chief of Staff</span></h1>
+        <p>智能体开发者控制台 · V3.0</p>
+      </div>
+    </div>
+    <div class="dev-note">开发者级调试界面：展示编排、A2A 协议、审批、审计与记忆后端；面向用户的桌面客户端是另一套独立界面。</div>
+    <nav class="nav" id="nav">
+      <button data-tab="chat" class="active"><span class="num">01</span>对话与任务</button>
+      <button data-tab="tasks"><span class="num">02</span>任务与审批<em id="badge-approvals" class="nav-badge hidden">0</em></button>
+      <button data-tab="personas"><span class="num">03</span>人格试聘</button>
+      <button data-tab="a2a"><span class="num">04</span>A2A 连接</button>
+      <button data-tab="knowledge"><span class="num">05</span>记忆与模型</button>
+    </nav>
+    <div class="side-card" id="side-card">
+      <div class="side-row"><span>主模型</span><b id="side-model">—</b></div>
+      <div class="side-row"><span>Embedding</span><b id="side-embed">—</b></div>
+      <div class="side-row"><span>当前人格</span><b id="side-persona">—</b></div>
+      <div class="side-row"><span>人格引擎</span><b>提示词（Vector 预留）</b></div>
+      <a class="side-link" href="/" target="_blank" rel="noopener">打开旧版陪伴 Demo →</a>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h2 id="view-title">对话与任务</h2>
+        <p id="view-sub">实时对话 / 立项分流 / 审批与外部委派</p>
+      </div>
+      <div class="pills">
+        <span class="pill" id="pill-model">模型…</span>
+        <span class="pill" id="pill-embed">Embedding…</span>
+        <span class="pill" id="pill-persona">人格…</span>
+        <span class="pill live" id="pill-sse">SSE 连接中…</span>
+        <button class="btn ghost small" id="btn-refresh" type="button">刷新</button>
+      </div>
+    </header>
+    <div id="warnings" class="warnings hidden"></div>
+
+    <!-- 01 Chat -->
+    <section id="view-chat" class="view active">
+      <div class="chat-grid">
+        <div class="panel chat-panel">
+          <div class="panel-head">
+            <div><h3>主会话</h3><span class="muted">当前人格：<b id="chat-persona-name">—</b> · 记忆自动检索（本地）</span></div>
+            <button class="btn ghost small" id="btn-chat-reload" type="button">刷新会话</button>
+          </div>
+          <div id="chat-messages" class="messages" aria-live="polite"></div>
+          <div class="samples" id="chat-samples">
+            <button type="button" data-sample="你好">打个招呼</button>
+            <button type="button" data-sample="你还记得我的例会和汇报偏好吗？">回忆偏好</button>
+            <button type="button" data-sample="帮我把这份会议纪要整理成待办清单">本地立项</button>
+            <button type="button" data-sample="帮我把这三家竞品最近的公开发布查一下，整理成对比表，下午开会要用。">A2A 调研立项</button>
+          </div>
+          <form class="composer" id="chat-form">
+            <textarea id="chat-input" rows="2" maxlength="4000" placeholder="对幕僚说点什么…  Enter 发送，Shift+Enter 换行"></textarea>
+            <div class="composer-actions">
+              <label class="inline-field">通道
+                <select id="chat-channel">
+                  <option value="">自动分流</option>
+                  <option value="chat">强制接话</option>
+                  <option value="task">强制立项</option>
+                </select>
+              </label>
+              <button class="btn primary" id="chat-send" type="submit">发送</button>
+            </div>
+          </form>
+        </div>
+        <aside class="panel side-panel">
+          <h3>本轮上下文</h3>
+          <div id="chat-last-intent" class="intent-box muted">发送一条消息后，这里会显示意图路由结果与命中记忆。</div>
+          <div class="side-section">
+            <h4>当前人格</h4>
+            <div id="chat-persona-card" class="mini-persona"></div>
+          </div>
+          <div class="side-section">
+            <h4>演示提示</h4>
+            <ul class="tips">
+              <li>“本地立项”会直接生成待办并写入本地工作区。</li>
+              <li>“A2A 调研立项”会先创建知情审批，批准后经出站闸门委派给内置 Research Agent。</li>
+              <li>外部结果进入隔离区，标注为 <code>UNTRUSTED_EXTERNAL</code>，不会自动写入长期记忆。</li>
+            </ul>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 02 Tasks -->
+    <section id="view-tasks" class="view">
+      <div class="tasks-grid">
+        <div class="panel task-list-panel">
+          <div class="panel-head"><h3>任务列表</h3><button class="btn ghost small" id="btn-tasks-reload" type="button">刷新</button></div>
+          <div id="task-list" class="task-list"></div>
+        </div>
+        <div class="panel task-detail-panel" id="task-detail">
+          <div class="empty">选择左侧一个任务查看状态机、审批、外部任务与产物。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 Personas -->
+    <section id="view-personas" class="view">
+      <div class="persona-banner panel" id="persona-active-banner"></div>
+      <div class="persona-grid" id="persona-grid"></div>
+      <div class="panel trials-panel">
+        <div class="panel-head">
+          <div><h3>试聘会话</h3><span class="muted">独立 session_id 与临时记忆命名空间 · 不写长期记忆 · 淘汰即销毁</span></div>
+          <button class="btn ghost small" id="btn-trials-reload" type="button">刷新</button>
+        </div>
+        <div class="trials-grid">
+          <div id="trial-list" class="trial-list"></div>
+          <div id="trial-console" class="trial-console"><div class="empty">点击某位候选人的“发起试聘”，在右侧独立会话里试问。</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 04 A2A -->
+    <section id="view-a2a" class="view">
+      <div class="a2a-top">
+        <div class="panel metric-panel"><span>协议</span><b>A2A v1.0 · JSON-RPC 2.0</b><small>SendMessage / GetTask / CancelTask</small></div>
+        <div class="panel metric-panel"><span>外部智能体</span><b id="a2a-agent-count">0</b><small>白名单注册表</small></div>
+        <div class="panel metric-panel"><span>有效授权</span><b id="a2a-grant-count">0</b><small>Agent + Skill 粒度</small></div>
+        <div class="panel metric-panel"><span>审计链</span><b id="a2a-chain-state">—</b><small id="a2a-chain-detail">出站 / 审批记录</small></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div><h3>外部智能体注册表</h3><span class="muted">只信任白名单内 Agent Card；卡片变化会撤销既有授权并要求重新确认</span></div>
+        </div>
+        <form class="inline-form" id="agent-form">
+          <input id="agent-card-url" type="url" placeholder="Agent Card URL，例如 https://agent.example.com/.well-known/agent-card.json" />
+          <button class="btn primary" type="submit">登记 Agent Card</button>
+        </form>
+        <div id="agent-list" class="agent-list"></div>
+      </div>
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-head"><h3>授权（Grants）</h3></div>
+          <div id="grant-list" class="list"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h3>外部任务（ExternalJob）</h3><button class="btn ghost small" id="btn-jobs-reload" type="button">刷新</button></div>
+          <div id="job-list" class="list"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div><h3>出站审计链</h3><span class="muted">只记录元数据与载荷哈希，不落载荷原文</span></div>
+          <button class="btn ghost small" id="btn-audit-reload" type="button">刷新</button>
+        </div>
+        <div class="table-wrap"><table class="data-table" id="audit-table"></table></div>
+      </div>
+    </section>
+
+    <!-- 05 Knowledge -->
+    <section id="view-knowledge" class="view">
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-head"><h3>模型接入</h3></div>
+          <div id="model-status" class="kv-list"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h3>Embedding 接入</h3><button class="btn ghost small" id="btn-probe" type="button">检查 Embedding 连接</button></div>
+          <div id="embedding-status" class="kv-list"></div>
+          <div id="probe-result" class="probe muted"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><div><h3>Embedding 选型与本地化路径</h3><span class="muted">同一 /v1/embeddings 契约：远程换成 base_url 与 model 即可切到本地服务</span></div></div>
+        <div id="embedding-catalog" class="catalog"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <div><h3>长期记忆（Local Memory）</h3><span class="muted">三层记忆 · 本地检索 · Memory Inspector</span></div>
+          <div class="head-actions">
+            <button class="btn ghost small" id="btn-memory-reload" type="button">刷新</button>
+            <button class="btn primary small" id="btn-consolidate" type="button">离线整理记忆</button>
+          </div>
+        </div>
+        <form class="inline-form" id="memory-search-form">
+          <input id="memory-search-input" type="text" placeholder="试运行记忆检索，例如：我汇报时喜欢什么风格？" />
+          <select id="memory-type-filter"><option value="">全部类型</option><option value="semantic">语义</option><option value="episodic">情景</option><option value="procedural">程序性</option></select>
+          <button class="btn" type="submit">检索</button>
+        </form>
+        <div id="memory-search-result" class="memory-search-result"></div>
+        <div id="memory-list" class="memory-list"></div>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/assets/chief.js"></script>
+</body>
+</html>

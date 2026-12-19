@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>智能体开发控制台 · 可观察 Demo</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+</head>
+<body>
+<div id="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 48 48"><path d="M13 18 10 7l11 6c2-.5 4-.5 6 0l11-6-3 11c3 3 5 7 5 12 0 9-7 14-16 14S8 39 8 30c0-5 2-9 5-12Z" fill="currentColor"/><circle cx="18" cy="27" r="2.2" fill="#183a36"/><circle cx="30" cy="27" r="2.2" fill="#183a36"/><path d="M21 33c2 1.6 4 1.6 6 0" stroke="#183a36" stroke-width="2" fill="none" stroke-linecap="round"/></svg>
+      </div>
+      <div>
+        <strong>智能体开发控制台</strong>
+        <span>DEV CONSOLE · AGENT LAB</span>
+      </div>
+    </div>
+
+    <div class="dev-tier" role="note" aria-label="界面级别声明">
+      <span class="dev-tier-mark">DEV</span>
+      <div><strong>开发者级界面</strong><small>用户级界面与桌面客户端为独立程序</small></div>
+    </div>
+
+    <div class="connection-pill" id="connectionPill" data-state="connecting">
+      <i></i><span id="connectionText">正在连接本地服务</span>
+    </div>
+
+    <nav class="nav" aria-label="主导航">
+      <button type="button" class="nav-btn active" data-view="overview" aria-label="今日总览">
+        <svg viewBox="0 0 24 24"><path d="M4 13h6V4H4v9Zm0 7h6v-4H4v4Zm10 0h6v-9h-6v9Zm0-16v4h6V4h-6Z"/></svg>
+        <span>今日总览</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="perception" aria-label="感官实验室">
+        <svg viewBox="0 0 24 24"><path d="M12 5c5.5 0 9.5 5.2 9.5 7s-4 7-9.5 7S2.5 13.8 2.5 12 6.5 5 12 5Zm0 2.2A4.8 4.8 0 1 0 12 16.8 4.8 4.8 0 0 0 12 7.2Zm0 2.2a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2Z"/></svg>
+        <span>感官实验室</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="memory" aria-label="记忆中心">
+        <svg viewBox="0 0 24 24"><path d="M12 3c3.8 0 7 2.8 7 6.4 0 1.5-.5 2.8-1.3 3.9.3.6.5 1.2.5 2 0 3-2.7 5.7-6.2 5.7S5.8 18.3 5.8 15.3c0-.8.2-1.4.5-2C5.5 12.2 5 10.9 5 9.4 5 5.8 8.2 3 12 3Zm-3 8.3a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm6 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2ZM9.5 15.5c1.6 1.1 3.4 1.1 5 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="9" cy="11.3" r="1.1"/><circle cx="15" cy="11.3" r="1.1"/></svg>
+        <span>记忆中心</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="traces" aria-label="模型调用">
+        <svg viewBox="0 0 24 24"><path d="M4 5h16v3H4V5Zm0 5.5h10v3H4v-3Zm0 5.5h16v3H4v-3Z"/><circle cx="18.5" cy="12" r="2.5" fill="#f2a57d"/></svg>
+        <span>模型调用</span>
+      </button>
+      <button type="button" class="nav-btn" data-view="protocol" aria-label="协议调试台">
+        <svg viewBox="0 0 24 24"><path d="M8.3 6.3 3 12l5.3 5.7 1.5-1.4L5.9 12l3.9-4.3-1.5-1.4Zm7.4 0-1.5 1.4 3.9 4.3-3.9 4.3 1.5 1.4L21 12l-5.3-5.7ZM13.7 4l-3.4 16h2l3.4-16h-2Z"/></svg>
+        <span>协议调试台</span>
+      </button>
+    </nav>
+
+    <div class="side-card">
+      <div class="side-card-row"><span>推理通道</span><strong id="sideModel">—</strong></div>
+      <div class="side-card-row"><span>当前会话</span><strong id="sideSession">—</strong></div>
+      <div class="side-card-row"><span>SSE 订阅</span><strong id="sideSubscribers">0</strong></div>
+    </div>
+
+    <div class="side-actions">
+      <button type="button" class="side-action" id="btnNewSession">
+        <span class="side-action-icon">＋</span>
+        <span><strong>开启新会话</strong><small>保留长期记忆</small></span>
+      </button>
+      <button type="button" class="side-action side-action-muted" id="btnReset">
+        <span class="side-action-icon">↺</span>
+        <span><strong>重置演示数据</strong><small>恢复初始种子记忆</small></span>
+      </button>
+    </div>
+    <p class="side-foot">本地服务 · SQLite · 无外部依赖<br>模型可切换为本地 CPM-o 4.5</p>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow" id="viewKicker">DEV CONSOLE · OBSERVABLE COMPANION AGENT</p>
+        <h1 id="viewTitle">把一次智能体回合，拆开来看</h1>
+      </div>
+      <div class="top-actions">
+        <label class="quiet-toggle" title="开启后只记录感知与模型决策，非紧急主动提醒会被抑制">
+          <span>安静模式</span>
+          <input type="checkbox" id="quietToggle">
+          <i aria-hidden="true"></i>
+        </label>
+        <div class="live-pill" id="livePill"><i></i><span id="liveText">实时连接中</span></div>
+      </div>
+    </header>
+
+    <div class="dev-declaration" role="note" aria-label="开发者级界面声明">
+      <span class="dev-stamp">DEV · 开发者级</span>
+      <p><strong>当前为开发者级调试室。</strong>本页面用于观察模型调用、协议解析、触发闸门与记忆读写，不是普通用户界面；面向用户的客户端是另一套独立界面，不包含在本控制台内。</p>
+    </div>
+
+    <!-- ============================================================ OVERVIEW -->
+    <section class="view active" id="view-overview">
+      <div class="stat-grid">
+        <article class="stat-card stat-coral">
+          <span class="stat-label">实时流式调用</span>
+          <div class="stat-value" id="statRealtime">0</div>
+          <p class="stat-sub" id="statRealtimeSub">等待第一条感知信号</p>
+        </article>
+        <article class="stat-card stat-sage">
+          <span class="stat-label">离线记忆调用</span>
+          <div class="stat-value" id="statOffline">0</div>
+          <p class="stat-sub" id="statOfflineSub">会话结束后整理长期记忆</p>
+        </article>
+        <article class="stat-card stat-ink">
+          <span class="stat-label">长期记忆</span>
+          <div class="stat-value" id="statMemories">0</div>
+          <p class="stat-sub" id="statMemoriesSub">语义 0 · 情景 0 · 程序 0</p>
+        </article>
+        <article class="stat-card stat-gold">
+          <span class="stat-label">本轮会话触发闸门</span>
+          <div class="stat-value" id="statTriggers">0 / 0</div>
+          <p class="stat-sub" id="statTriggersSub">放行 0 · 抑制 0 · 倾听 0</p>
+        </article>
+      </div>
+
+      <article class="card pipeline-card">
+        <div class="card-heading">
+          <div>
+            <p class="card-kicker">LIVE PIPELINE</p>
+            <h2>一条信号怎样变成一个智能体回合</h2>
+          </div>
+          <span class="hint">点击节点跳到对应实验台</span>
+        </div>
+        <div class="pipeline" id="pipeline">
+          <button type="button" class="pipe-node" data-stage="perceive" data-goto="perception">
+            <span class="pipe-index">01</span>
+            <span class="pipe-dot"></span>
+            <strong>感知归一</strong>
+            <small id="pipePerceiveText">等待信号</small>
+          </button>
+          <span class="pipe-arrow" aria-hidden="true">→</span>
+          <button type="button" class="pipe-node" data-stage="model" data-trace-view="traces">
+            <span class="pipe-index">02</span>
+            <span class="pipe-dot"></span>
+            <strong>实时模型调用</strong>
+            <small id="pipeModelText">等待调用</small>
+          </button>
+          <span class="pipe-arrow" aria-hidden="true">→</span>
+          <button type="button" class="pipe-node" data-stage="parse" data-goto="protocol">
+            <span class="pipe-index">03</span>
+            <span class="pipe-dot"></span>
+            <strong>协议解析</strong>
+            <small id="pipeParseText">触发 / 倾听 / 语言</small>
+          </button>
+          <span class="pipe-arrow" aria-hidden="true">→</span>
+          <button type="button" class="pipe-node" data-stage="policy" data-goto="overview">
+            <span class="pipe-index">04</span>
+            <span class="pipe-dot"></span>
+            <strong>防打扰闸门</strong>
+            <small id="pipePolicyText">置信度 · 冷却 · 安静</small>
+          </button>
+          <span class="pipe-arrow" aria-hidden="true">→</span>
+          <button type="button" class="pipe-node" data-stage="speak" data-goto="overview">
+            <span class="pipe-index">05</span>
+            <span class="pipe-dot"></span>
+            <strong>流式表达</strong>
+            <small id="pipeSpeakText">对话气泡 + 调用轨迹</small>
+          </button>
+          <span class="pipe-arrow" aria-hidden="true">→</span>
+          <button type="button" class="pipe-node" data-stage="memory" data-goto="memory">
+            <span class="pipe-index">06</span>
+            <span class="pipe-dot"></span>
+            <strong>离线记忆整理</strong>
+            <small id="pipeMemoryText">提取 · 去重 · 回写</small>
+          </button>
+        </div>
+      </article>
+
+      <div class="overview-grid">
+        <article class="card chat-card">
+          <div class="card-heading">
+            <div>
+              <p class="card-kicker">LIVE CONVERSATION</p>
+              <h2>现场对话流</h2>
+            </div>
+            <button type="button" class="btn btn-ghost btn-small" id="btnInterrupt" hidden>■ 打断当前输出</button>
+          </div>
+          <div class="chat-log" id="chatLog" aria-live="polite"></div>
+          <div class="suggest-row">
+            <button type="button" class="suggest" data-text="你还记得昨天那份方案吗？">问问昨天的进度</button>
+            <button type="button" class="suggest" data-text="对，感觉有点乱">回应：有点乱</button>
+            <button type="button" class="suggest" data-text="今天有点累，想休息一下">说有点累</button>
+          </div>
+          <form class="chat-composer" id="chatForm">
+            <input type="text" id="chatInput" maxlength="2000" autocomplete="off" placeholder="输入消息…（发送时会先打断正在进行的输出）">
+            <button type="submit" class="btn btn-primary" id="btnSend">发送</button>
+          </form>
+        </article>
+
+        <div class="overview-side">
+          <article class="card wm-mini-card">
+            <div class="card-heading compact">
+              <div>
+                <p class="card-kicker">WORKING MEMORY</p>
+                <h2>正在想什么</h2>
+              </div>
+              <button type="button" class="link-btn goto" data-view="memory">查看详情 →</button>
+            </div>
+            <div id="wmMini" class="wm-mini"></div>
+          </article>
+        </div>
+      </div>
+
+      <div class="overview-bottom">
+        <article class="card">
+          <div class="card-heading compact">
+            <div>
+              <p class="card-kicker">RECENT SIGNALS</p>
+              <h2>最近的感知信号</h2>
+            </div>
+            <button type="button" class="link-btn goto" data-view="perception">去感官实验室 →</button>
+          </div>
+          <div id="latestEvents" class="mini-feed"></div>
+        </article>
+        <article class="card">
+          <div class="card-heading compact">
+            <div>
+              <p class="card-kicker">LATEST MODEL CALL</p>
+              <h2>最近一次模型调用</h2>
+            </div>
+            <button type="button" class="link-btn goto" data-view="traces">全部调用轨迹 →</button>
+          </div>
+          <div id="latestTrace" class="latest-trace"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ========================================================== PERCEPTION -->
+    <section class="view" id="view-perception">
+      <div class="two-col wide-left">
+        <div class="stack">
+          <article class="card story-card">
+            <div class="story-copy">
+              <p class="card-kicker">GUIDED STORY · 约 20 秒</p>
+              <h2>跟着一条完整链路走一遍</h2>
+              <p>到达桌前 → 打开 PPT → 连续切页触发主动关心 → 对话 → 语音提到会议与竞品 → 离开 / 回来 → 离线整理记忆。</p>
+              <div class="story-actions">
+                <button type="button" class="btn btn-primary" id="storyBtn">▶ 从头播放案例</button>
+                <span class="hint">播放前会重置演示数据</span>
+              </div>
+            </div>
+            <ol class="story-steps" id="storySteps">
+              <li data-story-step="0"><i></i><span>到达桌前</span></li>
+              <li data-story-step="1"><i></i><span>打开 PPT</span></li>
+              <li data-story-step="2"><i></i><span>连续切页</span></li>
+              <li data-story-step="3"><i></i><span>聊聊页面</span></li>
+              <li data-story-step="4"><i></i><span>语音提到会议</span></li>
+              <li data-story-step="5"><i></i><span>离开又回来</span></li>
+              <li data-story-step="6"><i></i><span>离线整理</span></li>
+            </ol>
+          </article>
+
+          <article class="card">
+            <div class="card-heading">
+              <div>
+                <p class="card-kicker">SIGNAL CONSOLE</p>
+                <h2>手动注入一条感知信号</h2>
+              </div>
+              <span class="hint">每次注入都会真实触发一次实时模型调用</span>
+            </div>
+            <div class="signal-groups">
+              <div class="signal-group">
+                <div class="signal-title"><span class="source-icon source-camera">眼</span><div><strong>摄像头</strong><small>用户在场与状态</small></div></div>
+                <div class="signal-buttons">
+                  <button type="button" class="signal-btn" data-source="camera" data-kind="presence_enter" data-label="用户坐到电脑前，准备开始工作" data-payload='{"zone":"desk"}'>到达桌前</button>
+                  <button type="button" class="signal-btn" data-source="camera" data-kind="presence_leave" data-label="用户离开电脑，去休息一会儿">离开桌前</button>
+                  <button type="button" class="signal-btn" data-source="camera" data-kind="inactivity" data-label="用户保持坐姿较久，活动量减少">久坐未动</button>
+                </div>
+              </div>
+              <div class="signal-group">
+                <div class="signal-title"><span class="source-icon source-screen">屏</span><div><strong>屏幕</strong><small>窗口与页面变化（事件化摘要）</small></div></div>
+                <div class="signal-buttons">
+                  <button type="button" class="signal-btn" data-source="screen" data-kind="app_focus" data-label="切换到 PowerPoint，正在编辑《项目方案.pptx》" data-payload='{"app":"PowerPoint","task":"完善项目方案 PPT"}'>打开 PowerPoint</button>
+                  <button type="button" class="signal-btn signal-btn-accent" data-source="screen" data-kind="page_switch" data-label="在方案 PPT 第 3–4 页之间反复切换" data-payload='{"app":"PowerPoint","task":"完善项目方案 PPT","from_page":3,"to_page":4}'>切页一次（连点 3 次）</button>
+                  <button type="button" class="signal-btn" data-source="screen" data-kind="app_focus" data-label="打开浏览器，查阅竞品相关资料" data-payload='{"app":"浏览器","task":"竞品资料调研"}'>打开浏览器查资料</button>
+                </div>
+              </div>
+              <div class="signal-group">
+                <div class="signal-title"><span class="source-icon source-system">钟</span><div><strong>系统</strong><small>专注时长与节奏</small></div></div>
+                <div class="signal-buttons">
+                  <button type="button" class="signal-btn" data-source="system" data-kind="long_idle" data-label="已连续专注 45 分钟，键鼠活动减少" data-payload='{"minutes":45}'>专注 45 分钟</button>
+                </div>
+              </div>
+              <div class="signal-group">
+                <div class="signal-title"><span class="source-icon source-audio">声</span><div><strong>麦克风（已转写的语音）</strong><small>在真实部署中由 CPM-o 4.5 直接理解音频流</small></div></div>
+                <form class="inline-form" id="voiceForm">
+                  <input type="text" id="voiceInput" maxlength="500" autocomplete="off" placeholder="例如：对了，下午两点还有项目会，我想加个竞品分析">
+                  <button type="submit" class="btn btn-dark">作为语音发言</button>
+                </form>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <article class="card timeline-card">
+          <div class="card-heading">
+            <div>
+              <p class="card-kicker">SIGNAL TIMELINE</p>
+              <h2>信号时间线</h2>
+            </div>
+            <span class="count-badge" id="eventCountBadge">0 条</span>
+          </div>
+          <p class="hint timeline-hint">同一条信号会经历：感知到达 → 模型判断 → 闸门决策 → 语言输出或保持安静。</p>
+          <div id="eventTimeline" class="timeline"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============================================================== MEMORY -->
+    <section class="view" id="view-memory">
+      <div class="memory-toolbar card">
+        <div class="memory-counts">
+          <div><span>语义记忆</span><strong id="memCountSemantic">0</strong><small>偏好 · 习惯 · 用户画像</small></div>
+          <div><span>情景记忆</span><strong id="memCountEpisodic">0</strong><small>共同经历 · 发生过的事</small></div>
+          <div><span>程序性记忆</span><strong id="memCountProcedural">0</strong><small>进度 · 约定 · 待办</small></div>
+        </div>
+        <div class="memory-actions">
+          <button type="button" class="btn btn-primary" id="btnConsolidate"><span class="btn-spinner" hidden></span>离线整理长期记忆</button>
+          <button type="button" class="btn btn-ghost" id="btnClearWorking">清空当前工作记忆</button>
+          <button type="button" class="btn btn-dark" id="btnNewMemory">＋ 新增记忆</button>
+        </div>
+      </div>
+
+      <article class="card memory-backend-card">
+        <div class="card-heading compact">
+          <div>
+            <p class="card-kicker">MEMORY BACKENDS &amp; DOWNSTREAM</p>
+            <h2>记忆后端与下游接入</h2>
+          </div>
+          <button type="button" class="btn btn-ghost btn-small" id="btnReindex">重建向量索引</button>
+        </div>
+        <div class="memory-backend-grid">
+          <div class="mb-cell"><span>Embedding 向量化</span><strong id="mbEmbedding">—</strong><small id="mbEmbeddingSub">—</small></div>
+          <div class="mb-cell"><span>本地向量索引</span><strong id="mbVector">—</strong><small id="mbVectorSub">—</small></div>
+          <div class="mb-cell"><span>离线提取 / 整合模型</span><strong id="mbExtraction">—</strong><small id="mbExtractionSub">—</small></div>
+          <div class="mb-cell"><span>下游检索接口</span><strong>POST /api/memory/search</strong><small>返回 hits 与可直接注入提示词的 context；最小示例：examples/memory_downstream.py</small></div>
+        </div>
+        <div class="mb-warnings" id="mbWarnings" hidden></div>
+        <div class="downstream-trial">
+          <div class="downstream-title"><strong>下游检索试运行</strong><span class="hint">模拟外部调用方：输入问题 → 调 POST /api/memory/search → 检查命中的记忆与可直接使用的提示词上下文</span></div>
+          <form id="downstreamForm" class="inline-form">
+            <input type="text" id="downstreamQuery" maxlength="500" autocomplete="off" placeholder="例如：把昨天没收尾的方案接着做完">
+            <button type="submit" class="btn btn-dark" id="btnDownstream">试运行下游检索</button>
+          </form>
+          <pre id="downstreamOutput" class="code-block light downstream-output" hidden></pre>
+        </div>
+      </article>
+
+      <div class="two-col memory-layout">
+        <article class="card memory-library">
+          <div class="card-heading">
+            <div>
+              <p class="card-kicker">LONG-TERM MEMORY</p>
+              <h2>长期记忆库 <span class="count-badge" id="memoryCountLabel">0 条</span></h2>
+            </div>
+          </div>
+          <div class="memory-controls">
+            <div class="segmented" id="memoryFilters">
+              <button type="button" class="active" data-type="all">全部</button>
+              <button type="button" data-type="semantic">语义</button>
+              <button type="button" data-type="episodic">情景</button>
+              <button type="button" data-type="procedural">程序</button>
+            </div>
+            <div class="search-wrap">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 4.1 11.6l4.4 4.4 1.4-1.4-4.4-4.4A6.5 6.5 0 0 0 10.5 4Zm0 2a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9Z"/></svg>
+              <input type="search" id="memorySearch" placeholder="按语义检索，例如：方案、休息、提醒风格…" autocomplete="off">
+            </div>
+          </div>
+          <div class="memory-list" id="memoryList"></div>
+        </article>
+
+        <div class="stack">
+          <article class="card wm-card">
+            <div class="card-heading compact">
+              <div>
+                <p class="card-kicker">WORKING MEMORY</p>
+                <h2>当前工作记忆</h2>
+              </div>
+              <span class="state-badge state-badge-soft" id="wmUpdatedAt">—</span>
+            </div>
+            <div id="wmDetail" class="wm-detail"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-heading compact">
+              <div>
+                <p class="card-kicker">MEMORY INBOX</p>
+                <h2>最近记忆变更</h2>
+              </div>
+            </div>
+            <div id="offlineResult" class="offline-result" hidden></div>
+            <div id="memoryOpsList" class="memory-ops"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================== TRACES -->
+    <section class="view" id="view-traces">
+      <div class="mode-banner" id="modeBanner"></div>
+      <div class="two-col traces-layout">
+        <article class="card trace-list-card">
+          <div class="card-heading compact">
+            <div>
+              <p class="card-kicker">MODEL CALLS</p>
+              <h2>调用轨迹 <span class="count-badge" id="traceCountLabel">0 条</span></h2>
+            </div>
+          </div>
+          <div class="segmented trace-filters" id="traceFilters">
+            <button type="button" class="active" data-kind="all">全部</button>
+            <button type="button" data-kind="realtime">实时感知调用</button>
+            <button type="button" data-kind="offline">离线记忆整理</button>
+          </div>
+          <div id="traceList" class="trace-list"></div>
+        </article>
+
+        <article class="card trace-detail-card">
+          <div id="traceDetail" class="trace-detail">
+            <div class="empty-state">
+              <div class="empty-orb"></div>
+              <h3>选择一次模型调用</h3>
+              <p>这里会展示完整提示词、记忆注入、流式响应、解析事件、首字延迟与总耗时。</p>
+            </div>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ============================================================ PROTOCOL -->
+    <section class="view" id="view-protocol">
+      <div class="two-col protocol-layout">
+        <div class="stack">
+          <article class="card">
+            <div class="card-heading">
+              <div>
+                <p class="card-kicker">PROTOCOL LAB</p>
+                <h2>输入一段模型原始输出</h2>
+              </div>
+              <span class="hint">可以不规范断行，解析器按分片增量处理</span>
+            </div>
+            <div class="proto-presets" id="protoPresets">
+              <button type="button" class="chip-btn" data-preset="proactive">主动触发</button>
+              <button type="button" class="chip-btn" data-preset="listen">保持倾听</button>
+              <button type="button" class="chip-btn" data-preset="reply">直接回复</button>
+              <button type="button" class="chip-btn" data-preset="fallback">无标签纯文本</button>
+              <button type="button" class="chip-btn" data-preset="double">两个触发标记</button>
+            </div>
+            <textarea id="protocolInput" class="protocol-input" spellcheck="false" rows="7" aria-label="模型原始输出"></textarea>
+            <div class="protocol-actions">
+              <button type="button" class="btn btn-primary" id="btnParse">立即解析</button>
+              <button type="button" class="btn btn-ghost" id="btnReplay">▷ 逐片回放</button>
+              <span class="hint" id="protoHint">固定使用不规则分片（5、3、9、4、11…）切分，专门测试标签被截断的情况</span>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-heading compact">
+              <div>
+                <p class="card-kicker">PARSER OUTPUT</p>
+                <h2>解析结果</h2>
+              </div>
+              <span class="count-badge" id="protoEventCount">0 个事件</span>
+            </div>
+            <div id="protoSummary" class="proto-summary"></div>
+            <div id="protoEvents" class="proto-events"></div>
+          </article>
+        </div>
+
+        <div class="stack">
+          <article class="card">
+            <div class="card-heading compact">
+              <div>
+                <p class="card-kicker">STREAM REPLAY</p>
+                <h2>分片级增量过程</h2>
+              </div>
+            </div>
+            <div id="protoChunks" class="proto-chunks"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-heading compact">
+              <div>
+                <p class="card-kicker">GATE RULES</p>
+                <h2>触发闸门当前规则</h2>
+              </div>
+            </div>
+            <div id="gateRules" class="gate-rules"></div>
+          </article>
+
+          <article class="card protocol-notes">
+            <div class="card-heading compact">
+              <div>
+                <p class="card-kicker">DESIGN NOTES</p>
+                <h2>为什么可以换模型，不加工作</h2>
+              </div>
+            </div>
+            <ul>
+              <li><strong>界面级别</strong>：当前调试室仅面向开发、联调与验收；普通用户界面与后续桌面客户端由另一套独立程序实现，不暴露模型调用、协议和原始记忆细节。</li>
+              <li><strong>模型调用适配器</strong>只负责把提示词发给模型并产出文本分片；实时流与离线整理共用一套接口。</li>
+              <li><strong>协议解析器</strong>不依赖模型内部结构，只看输出标签，因此本地 CPM-o 4.5 或本地兼容网关都能接入。</li>
+              <li><strong>触发闸门</strong>由应用层掌握：置信度、冷静期、安静模式，把“模型想说话”变成“现在适不适合说”。</li>
+              <li><strong>记忆管理</strong>独立于主模型：内置零下载哈希向量兜底，同时已实现 OpenAI 兼容 Embedding 接入、签名隔离的本地向量索引、自动重建、混合检索与独立轻量模型离线提取配置；下游通过 <code>POST /api/memory/search</code> 获取检索结果与提示词上下文。</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Memory form dialog -->
+<dialog id="memoryDialog" class="modal">
+  <form method="dialog" id="memoryForm">
+    <div class="modal-head">
+      <div>
+        <p class="card-kicker">LONG-TERM MEMORY</p>
+        <h2 id="memDialogTitle">新增一条长期记忆</h2>
+      </div>
+      <button type="button" class="icon-btn" id="memClose" aria-label="关闭">×</button>
+    </div>
+    <input type="hidden" id="memId">
+    <div class="form-row two">
+      <label class="field"><span>记忆类型</span>
+        <select id="memType">
+          <option value="semantic">语义记忆 · 偏好 / 习惯</option>
+          <option value="episodic">情景记忆 · 共同经历</option>
+          <option value="procedural">程序性记忆 · 进度 / 待办</option>
+        </select>
+      </label>
+      <label class="field"><span>稳定 key（可选）</span>
+        <input type="text" id="memKey" maxlength="80" placeholder="例如 meeting_1400" autocomplete="off">
+      </label>
+    </div>
+    <label class="field"><span>记忆内容</span>
+      <textarea id="memContent" rows="4" maxlength="1000" placeholder="一条可独立理解的简洁事实…" required></textarea>
+    </label>
+    <label class="field"><span>标签（用逗号分隔）</span>
+      <input type="text" id="memTags" maxlength="200" placeholder="偏好, 沟通" autocomplete="off">
+    </label>
+    <div class="form-row two">
+      <label class="field"><span>重要度 <b id="memImportanceVal">0.65</b></span>
+        <input type="range" id="memImportance" min="0" max="1" step="0.01" value="0.65">
+      </label>
+      <label class="field"><span>置信度 <b id="memConfidenceVal">0.75</b></span>
+        <input type="range" id="memConfidence" min="0" max="1" step="0.01" value="0.75">
+      </label>
+    </div>
+    <p class="form-error" id="memFormError" hidden></p>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-ghost" id="memCancel">取消</button>
+      <button type="submit" class="btn btn-primary" id="memSave">保存记忆</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirmDialog" class="modal modal-small">
+  <div class="modal-head">
+    <div>
+      <p class="card-kicker">PLEASE CONFIRM</p>
+      <h2 id="confirmTitle">确认操作</h2>
+    </div>
+  </div>
+  <p id="confirmText" class="confirm-text"></p>
+  <div class="modal-actions">
+    <button type="button" class="btn btn-ghost" id="confirmCancel">取消</button>
+    <button type="button" class="btn btn-danger" id="confirmOk">确认</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/assets/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,53 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "open_browser": true
+  },
+  "model": {
+    "provider": "mock",
+    "display_name": "CPM-o 4.5 · 本地模拟器"
+  },
+  "memory": {
+    "embedding": {
+      "provider": "hash",
+      "dimension": 256
+    },
+    "extraction": {
+      "provider": "reuse_offline"
+    },
+    "retrieval": {
+      "top_k": 4,
+      "min_score": 0.22,
+      "min_cosine": 0.09,
+      "recency_half_life_days": 45,
+      "weights": {
+        "semantic": 0.72,
+        "importance": 0.18,
+        "recency": 0.1
+      },
+      "max_context_chars": 1200
+    },
+    "vector_store": {
+      "provider": "sqlite_local",
+      "similarity": "cosine",
+      "dedupe_threshold": 0.94
+    },
+    "maintenance": {
+      "enabled": true,
+      "half_life_days": 90,
+      "archive_below": 0.12,
+      "archive_min_age_days": 120
+    }
+  },
+  "agent": {
+    "cooldown_seconds": 35,
+    "min_confidence": 0.55,
+    "quiet_mode": false,
+    "mock_initial_delay_ms": 90,
+    "mock_chunk_delay_ms": 28
+  },
+  "storage": {
+    "db_path": "data/companion.db"
+  }
+}

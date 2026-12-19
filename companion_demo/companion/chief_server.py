@@ -1,0 +1,300 @@
+"""HTTP routes for the Chief developer console, A2A demo agent and SSE stream."""
+from __future__ import annotations
+
+import json
+import queue
+import re
+from urllib.parse import parse_qs
+
+from .memory_service import MemoryBackendError
+
+TASK_ID_RE = re.compile(r"^/api/chief/tasks/([A-Za-z0-9_\-]+)$")
+TASK_CANCEL_RE = re.compile(r"^/api/chief/tasks/([A-Za-z0-9_\-]+)/cancel$")
+APPROVAL_ACTION_RE = re.compile(r"^/api/chief/approvals/([A-Za-z0-9_\-]+)/(approve|reject)$")
+TRIAL_ACTION_RE = re.compile(r"^/api/chief/personas/trials/([A-Za-z0-9_\-]+)(?:/(adopt|eliminate))?$")
+GRANT_REVOKE_RE = re.compile(r"^/api/chief/grants/([A-Za-z0-9_\-]+)/revoke$")
+JOB_RESPOND_RE = re.compile(r"^/api/chief/jobs/([A-Za-z0-9_\-]+)/respond$")
+SESSION_MESSAGES_RE = re.compile(r"^/api/chief/sessions/([A-Za-z0-9_\-]+)/messages$")
+ARTIFACT_RE = re.compile(r"^/api/chief/artifacts/([A-Za-z0-9_\-]+)$")
+
+
+def _serve_chief_sse(handler, chief):
+    hub = chief.hub
+    subscriber = hub.subscribe()
+    handler.close_connection = True
+    try:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-cache, no-transform")
+        handler.send_header("Connection", "keep-alive")
+        handler.send_header("X-Accel-Buffering", "no")
+        handler.end_headers()
+        handler.wfile.write(b": connected to chief console\n\n")
+        handler.wfile.flush()
+        while not handler.server.stop_event.is_set():
+            try:
+                event = subscriber.get(timeout=10)
+            except queue.Empty:
+                handler.wfile.write(b": ping\n\n")
+                handler.wfile.flush()
+                continue
+            if not isinstance(event, dict):
+                continue
+            seq = event.get("seq", 0)
+            payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+            handler.wfile.write(f"id: {seq}\ndata: {payload}\n\n".encode("utf-8"))
+            handler.wfile.flush()
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        pass
+    finally:
+        hub.unsubscribe(subscriber)
+
+
+def _bootstrap(chief) -> dict:
+    main_session = chief._ensure_main_session()
+    return {
+        "status": chief.system_status(),
+        "personas": chief.list_personas(),
+        "trials": chief.list_trials(),
+        "main_session": main_session,
+        "messages": chief.list_messages("main", limit=120),
+        "tasks": chief.list_tasks(20),
+        "approvals": chief.list_approvals()[:30],
+        "agents": chief.list_agents(),
+        "grants": chief.list_grants(),
+        "jobs": chief.list_jobs(30),
+        "audits": chief.list_egress_audits(60),
+        "artifacts": chief.list_artifacts(limit=30),
+        "memories": chief.store.get_memories(limit=40),
+    }
+
+
+def _dispatch_demo_agent(handler, method: str, path: str) -> bool:
+    agent = getattr(handler.server, "demo_agent", None)
+    if agent is None:
+        return False
+    if path == "/demo-agent/.well-known/agent-card.json":
+        if method != "GET":
+            handler._safe_error(405, "请求方法不支持", "method_not_allowed")
+            return True
+        port = handler.server.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+        handler._send_json(200, agent.card(base))
+        return True
+    if path == "/demo-a2a":
+        if method != "POST":
+            handler._safe_error(405, "请求方法不支持", "method_not_allowed")
+            return True
+        body = handler._read_json()
+        handler._send_json(200, agent.handle_rpc(body))
+        return True
+    return False
+
+
+def dispatch_chief_routes(handler, method: str, path: str, query: dict) -> bool:
+    """Return True when the path belongs to the chief demo (handled or error sent)."""
+    if path.startswith("/demo-agent/") or path == "/demo-a2a":
+        if _dispatch_demo_agent(handler, method, path):
+            return True
+        handler._safe_error(404, "演示外部智能体未启用", "not_found")
+        return True
+
+    chief = getattr(handler.server, "chief", None)
+    if chief is None:
+        if path.startswith("/api/chief/") or path in {"/chief", "/chief/"}:
+            handler._safe_error(404, "幕僚服务未启用；请使用 run_chief.py 启动", "not_found")
+            return True
+        return False
+    if not path.startswith("/api/chief/"):
+        return False
+
+    try:
+        # ------------------------------------------------------------ GET
+        if method == "GET":
+            if path == "/api/chief/stream":
+                _serve_chief_sse(handler, chief)
+                return True
+            if path == "/api/chief/health":
+                status = chief.system_status()
+                handler._send_json(200, {
+                    "ok": True, "service": "chief-of-staff-demo", "version": "3.0.0",
+                    "model_provider": status["model"]["provider"],
+                    "model_adapter": status["model"]["realtime"].get("adapter"),
+                    "embedding_provider": status["embedding"].get("provider"),
+                    "embedding_model": status["embedding"].get("model"),
+                    "embedding_ready": bool(status["embedding"].get("api_key_configured", True)) and not bool(status["embedding"].get("is_fallback")),
+                    "active_persona": status["persona"]["active_id"],
+                    "counts": status["counts"],
+                    "subscribers": chief.hub.subscriber_count(),
+                })
+                return True
+            if path == "/api/chief/bootstrap":
+                handler._send_json(200, _bootstrap(chief))
+                return True
+            if path == "/api/chief/system/status":
+                handler._send_json(200, chief.system_status())
+                return True
+            if path == "/api/chief/personas":
+                handler._send_json(200, {"personas": chief.list_personas(), "active_persona_id": chief.get_active_persona_id(),
+                                         "engine": chief.persona_engine.engine_name})
+                return True
+            if path == "/api/chief/personas/trials":
+                handler._send_json(200, {"trials": chief.list_trials()})
+                return True
+            if path == "/api/chief/sessions/main":
+                session = chief._ensure_main_session()
+                handler._send_json(200, {"session": session, "messages": chief.list_messages("main", limit=200)})
+                return True
+            match = SESSION_MESSAGES_RE.match(path)
+            if match:
+                session = chief._get_session(match.group(1))
+                handler._send_json(200, {"session": session, "messages": chief.list_messages(match.group(1), limit=300)})
+                return True
+            if path == "/api/chief/tasks":
+                handler._send_json(200, {"tasks": chief.list_tasks(60)})
+                return True
+            match = TASK_ID_RE.match(path)
+            if match:
+                handler._send_json(200, {"task": chief.get_task(match.group(1))})
+                return True
+            if path == "/api/chief/approvals":
+                state = (query.get("state") or [None])[0]
+                if state in {"", "all"}:
+                    state = None
+                handler._send_json(200, {"approvals": chief.list_approvals(state)})
+                return True
+            if path == "/api/chief/agents":
+                handler._send_json(200, {"agents": chief.list_agents()})
+                return True
+            if path == "/api/chief/grants":
+                handler._send_json(200, {"grants": chief.list_grants()})
+                return True
+            if path == "/api/chief/jobs":
+                handler._send_json(200, {"jobs": chief.list_jobs(60)})
+                return True
+            if path == "/api/chief/audit":
+                handler._send_json(200, {"audits": chief.list_egress_audits(120), "chain": chief.verify_audit_chain()})
+                return True
+            if path == "/api/chief/artifacts":
+                task_id = (query.get("task_id") or [None])[0]
+                handler._send_json(200, {"artifacts": chief.list_artifacts(task_id=task_id, limit=60)})
+                return True
+            match = ARTIFACT_RE.match(path)
+            if match:
+                handler._send_json(200, {"artifact": chief.get_artifact(match.group(1))})
+                return True
+            if path == "/api/chief/memories":
+                type_ = (query.get("type") or [None])[0]
+                if type_ in {"", "all", "none"}:
+                    type_ = None
+                if type_ is not None and type_ not in {"semantic", "episodic", "procedural"}:
+                    raise ValueError("type 参数无效")
+                q = (query.get("q") or [""])[0]
+                try:
+                    limit = max(1, min(300, int((query.get("limit") or ["80"])[0])))
+                except ValueError as exc:
+                    raise ValueError("limit 参数无效") from exc
+                handler._send_json(200, chief.list_memories(type_=type_, q=q, limit=limit))
+                return True
+            if path == "/api/chief/memory/status":
+                handler._send_json(200, chief.memory_status())
+                return True
+            handler._safe_error(404, "接口不存在", "not_found")
+            return True
+
+        # ------------------------------------------------------------ POST etc.
+        if path == "/api/chief/chat":
+            data = handler._read_json()
+            message = data.get("message")
+            if not isinstance(message, str):
+                raise ValueError("message 必须是字符串")
+            result = chief.chat(message, session_id=data.get("session_id"), force_channel=data.get("force_channel"))
+            handler._send_json(200, result)
+            return True
+        if path == "/api/chief/personas/active":
+            data = handler._read_json()
+            handler._send_json(200, chief.set_active_persona(str(data.get("persona_id") or "")))
+            return True
+        if method == "POST" and path == "/api/chief/personas/trials":
+            data = handler._read_json()
+            handler._send_json(201, chief.start_trial(str(data.get("persona_id") or "")))
+            return True
+        match = TRIAL_ACTION_RE.match(path)
+        if match:
+            trial_id, action = match.group(1), match.group(2)
+            if method == "DELETE" or (method == "POST" and action == "eliminate"):
+                handler._read_json()
+                handler._send_json(200, chief.eliminate_trial(trial_id))
+                return True
+            if method == "POST" and action == "adopt":
+                handler._read_json()
+                handler._send_json(200, chief.adopt_trial(trial_id))
+                return True
+            raise ValueError("试聘操作不支持")
+        match = APPROVAL_ACTION_RE.match(path)
+        if match:
+            data = handler._read_json()
+            approval_id, action = match.group(1), match.group(2)
+            result = chief.approve_approval(approval_id) if action == "approve" else chief.reject_approval(approval_id, str(data.get("reason") or ""))
+            handler._send_json(200, {"task": result})
+            return True
+        match = TASK_CANCEL_RE.match(path)
+        if match:
+            handler._read_json()
+            handler._send_json(200, {"task": chief.cancel_task(match.group(1))})
+            return True
+        if path == "/api/chief/agents" and method == "POST":
+            data = handler._read_json()
+            handler._send_json(201, {"agent": chief.register_agent(str(data.get("card_url") or ""))})
+            return True
+        match = GRANT_REVOKE_RE.match(path)
+        if match:
+            handler._read_json()
+            handler._send_json(200, chief.revoke_grant(match.group(1)))
+            return True
+        match = JOB_RESPOND_RE.match(path)
+        if match:
+            data = handler._read_json()
+            handler._send_json(200, {"job": chief.respond_job(match.group(1), str(data.get("answer") or ""))})
+            return True
+        if path == "/api/chief/memory/consolidate":
+            handler._read_json()
+            handler._send_json(200, chief.consolidate_memory())
+            return True
+        if path == "/api/chief/memory/search":
+            data = handler._read_json()
+            query_text = data.get("query")
+            if not isinstance(query_text, str):
+                raise ValueError("query 必须是字符串")
+            handler._send_json(200, chief.search_memory(query_text, top_k=data.get("top_k"), type_=data.get("type")))
+            return True
+        if path == "/api/chief/system/probe":
+            handler._read_json()
+            embedder = chief.memory.embedder
+            try:
+                vectors = embedder.embed_batch(["连接检查：幕僚长期记忆检索"])
+                handler._send_json(200, {"ok": True, "embedding": {"ok": True, "dimension": len(vectors[0]) if vectors else 0,
+                                                                  "mode": getattr(embedder, "mode", ""),
+                                                                  "model": getattr(embedder, "model", "")}})
+            except Exception as exc:  # noqa: BLE001
+                handler._send_json(200, {"ok": False, "embedding": {"ok": False, "error": str(exc)[:400]}})
+            return True
+        handler._safe_error(404, "接口不存在", "not_found")
+        return True
+    except KeyError as exc:
+        handler._safe_error(404, str(exc.args[0] if exc.args else "资源不存在"), "not_found")
+        return True
+    except ValueError as exc:
+        handler._safe_error(400, str(exc), "bad_request")
+        return True
+    except MemoryBackendError as exc:
+        handler._safe_error(503, str(exc), "memory_backend_unavailable")
+        return True
+    except RuntimeError as exc:
+        handler._safe_error(502, str(exc), "upstream_error")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        import traceback
+        traceback.print_exc()
+        handler._safe_error(500, f"{type(exc).__name__}: {exc}", "internal_error")
+        return True

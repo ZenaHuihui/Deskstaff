@@ -1,0 +1,85 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "open_browser": true
+  },
+  "model": {
+    "provider": "minicpm_realtime",
+    "display_name": "MiniCPM-o-4.5-Realtime · 远程 MAP API",
+    "realtime": {
+      "ws_url": "wss://api.modelbest.cn/v1/realtime?mode=chat&model=MiniCPM-o-4.5-Realtime",
+      "model": "MiniCPM-o-4.5-Realtime",
+      "api_key_env": "MAP_API_KEY",
+      "connect_timeout_seconds": 15,
+      "timeout_seconds": 120,
+      "max_queue_wait_seconds": 180,
+      "max_tokens": 700,
+      "tts_enabled": false,
+      "extra_generation": {
+        "length_penalty": 1.05
+      }
+    },
+    "offline": {
+      "max_tokens": 900,
+      "timeout_seconds": 120,
+      "extra_generation": {
+        "length_penalty": 1.0
+      }
+    }
+  },
+  "memory": {
+    "embedding": {
+      "provider": "remote_openai",
+      "base_url": "https://api.siliconflow.cn/v1",
+      "embed_path": "/embeddings",
+      "model": "Qwen/Qwen3-Embedding-0.6B",
+      "api_key_env": ["EMBEDDING_API_KEY", "SILICONFLOW_API_KEY"],
+      "dimension": 0,
+      "timeout_seconds": 30,
+      "batch_size": 16,
+      "max_retries": 1
+    },
+    "extraction": {
+      "provider": "reuse_offline"
+    },
+    "retrieval": {
+      "top_k": 4,
+      "min_score": 0.35,
+      "min_cosine": 0.24,
+      "recency_half_life_days": 45,
+      "weights": {
+        "semantic": 0.72,
+        "importance": 0.18,
+        "recency": 0.1
+      },
+      "max_context_chars": 1200
+    },
+    "vector_store": {
+      "provider": "sqlite_local",
+      "similarity": "cosine",
+      "dedupe_threshold": 0.94
+    },
+    "maintenance": {
+      "enabled": true,
+      "half_life_days": 90,
+      "archive_below": 0.12,
+      "archive_min_age_days": 120
+    }
+  },
+  "chief": {
+    "max_steps": 12,
+    "task_deadline_seconds": 180,
+    "external_poll_interval_ms": 400,
+    "external_timeout_seconds": 60,
+    "approval_ttl_seconds": 86400,
+    "strict_egress": true,
+    "demo_agent_enabled": true,
+    "default_persona": "linyan",
+    "seed_memories": true,
+    "data_dir": "data/chief"
+  },
+  "storage": {
+    "db_path": "data/chief.db"
+  }
+}

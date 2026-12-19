@@ -1,0 +1,82 @@
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765,
+    "open_browser": true
+  },
+  "model": {
+    "provider": "openai_compatible",
+    "display_name": "CPM-o 4.5 · 本地推理服务",
+    "realtime": {
+      "base_url": "http://127.0.0.1:8000/v1",
+      "chat_path": "/chat/completions",
+      "model": "MiniCPM-o-4_5",
+      "api_key": "local",
+      "timeout_seconds": 45,
+      "temperature": 0.4,
+      "max_tokens": 256
+    },
+    "offline": {
+      "base_url": "http://127.0.0.1:8000/v1",
+      "chat_path": "/chat/completions",
+      "model": "MiniCPM-o-4_5",
+      "api_key": "local",
+      "timeout_seconds": 60,
+      "temperature": 0.1,
+      "max_tokens": 900
+    }
+  },
+  "memory": {
+    "embedding": {
+      "provider": "openai_compatible",
+      "base_url": "http://127.0.0.1:8001/v1",
+      "embed_path": "/embeddings",
+      "model": "BAAI/bge-m3",
+      "api_key": "local",
+      "dimension": 0,
+      "timeout_seconds": 20,
+      "batch_size": 32
+    },
+    "extraction": {
+      "provider": "openai_compatible",
+      "base_url": "http://127.0.0.1:8002/v1",
+      "chat_path": "/chat/completions",
+      "model": "Qwen2.5-1.5B-Instruct",
+      "api_key": "local",
+      "timeout_seconds": 90,
+      "temperature": 0.0,
+      "max_tokens": 700
+    },
+    "retrieval": {
+      "top_k": 4,
+      "min_score": 0.45,
+      "min_cosine": 0.35,
+      "recency_half_life_days": 45,
+      "weights": {
+        "semantic": 0.72,
+        "importance": 0.18,
+        "recency": 0.1
+      },
+      "max_context_chars": 1200
+    },
+    "vector_store": {
+      "provider": "sqlite_local",
+      "similarity": "cosine",
+      "dedupe_threshold": 0.94
+    },
+    "maintenance": {
+      "enabled": true,
+      "half_life_days": 90,
+      "archive_below": 0.12,
+      "archive_min_age_days": 120
+    }
+  },
+  "agent": {
+    "cooldown_seconds": 35,
+    "min_confidence": 0.55,
+    "quiet_mode": false
+  },
+  "storage": {
+    "db_path": "data/companion.db"
+  }
+}
