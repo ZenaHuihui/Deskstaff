@@ -1,0 +1,13 @@
+--- a/server.py
++++ b/server.py
+@@ -196,5 +196,9 @@
+                     engine.push(text=supplement)
+                 first_text=first_pcm=None
+-                with closing(engine.finish()) as output:
++                # Keep the old default for other clients and duplex/TTS.
++                limit = obj.get('max_new_tokens', 160)
++                if type(limit) is not int or not 1 <= limit <= 1536 or (mode != 'fast' and limit != 160):
++                    raise ValueError('max_new_tokens requires fast mode and an integer from 1 to 1536')
++                with closing(engine.finish(limit)) as output:
+                     for text,pcm in output:
+                         if cancel.is_set():

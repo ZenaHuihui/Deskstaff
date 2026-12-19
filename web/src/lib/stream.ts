@@ -25,7 +25,7 @@ interface Completion {
   memories?: {id: number; content: string}[]
   remembered?: 'created'|'exists'|'skipped'
   memory_warning?: string
-  inference?: {injection_steps: number; steering?: {layer: number}; first_text_ms: number}
+  inference?: {finish_reason?: string; injection_steps: number; steering?: {layer: number}; first_text_ms: number}
   task?: {id: string; state: string}
 }
 

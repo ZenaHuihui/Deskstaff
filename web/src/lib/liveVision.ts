@@ -7,6 +7,10 @@ function trackUsable(video: HTMLVideoElement) {
   return !track || (!track.muted && track.readyState !== 'ended' && track.enabled !== false)
 }
 
+export function textFollowUp(text: string) {
+  return /^(?:请|帮我)?(?:继续(?:写|说|讲|输出|生成)?|接着(?:写|说|讲)|往下写|写完|补全代码|continue)[吧呀啊。！!？?\s]*$/i.test(text.trim())
+}
+
 export function wantsScreen(text: string) {
   const target = /屏幕|屏上|桌面上|共享(?:的)?(?:画面|窗口)|截[图屏]|屏[里中]|screen(?:shot)?/i
   if (!target.test(text)) return false

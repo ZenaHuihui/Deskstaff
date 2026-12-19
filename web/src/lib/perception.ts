@@ -1,3 +1,4 @@
+import { SpeechPlayout } from './playout'
 import { ReplyWatch } from './replyWatch'
 import { LiveUplink, type Block, type VisionSource } from './liveUplink'
 import { composeVision, visualTurn, wantsScreen, type Picture } from './liveVision'
@@ -50,7 +51,7 @@ class PerceptionManager {
   private compressed = false
   private filled = 0
   private spokenId = ''
-  private playAt = 0
+  private playback = new SpeechPlayout()
   private extra = ''
   private screenshotUrl = ''
   private styleRevision = 0
@@ -125,6 +126,7 @@ class PerceptionManager {
       const receipt = this.uplink.ack(performance.now())
       if (receipt?.source) this.confirmPicture(receipt.source,receipt.bytes)
       this.reply.ack(receipt?.replyId, e.text, e.listen, e.end)
+      this.playback.observe(e.listen, e.end)
       if (!this.awaitingProfiles.length && e.revision === this.styleRevision && e.revision_steps > 0) {
         useSessionStore.setState({lastInference:'向量 v' + e.revision + ' · 已注入 ' + e.revision_steps + ' 次'})
       }
@@ -147,9 +149,7 @@ class PerceptionManager {
         const node = ctx.createBufferSource()
         node.buffer = audio
         node.connect(ctx.destination)
-        this.playAt = Math.max(this.playAt, ctx.currentTime + 0.06)
-        node.start(this.playAt)
-        this.playAt += audio.duration
+        node.start(this.playback.schedule(ctx.currentTime, audio.duration))
       }
       if (e.end) {
         this.waitingForInput = !this.reply.active
@@ -172,9 +172,9 @@ class PerceptionManager {
   }
 
   canInitiate() {
-    return !this.reply.active && !!this.ws && this.ws.readyState===WebSocket.OPEN && !this.boundary.speaking &&
+    return !this.playback.active && !this.reply.active && !!this.ws && this.ws.readyState===WebSocket.OPEN && !this.boundary.speaking &&
       !this.voiced && !this.extra && !this.spokenId && this.uplink.queued===0 &&
-      !!this.audioCtx && this.audioCtx.currentTime >= this.playAt
+      !!this.audioCtx && this.audioCtx.currentTime >= this.playback.until
   }
 
   initiate() {
@@ -282,9 +282,9 @@ class PerceptionManager {
       this.disableMic()
       return
     }
-    if (this.reply.active && !this.uplink.inflight && !this.uplink.queued && !this.extra &&
+    if (!this.playback.active && this.reply.active && !this.uplink.inflight && !this.uplink.queued && !this.extra &&
         !this.voiced && !this.boundary.speaking && !this.spokenId && socket.bufferedAmount < 12000 &&
-        this.audioCtx && this.audioCtx.currentTime >= this.playAt) {
+        this.audioCtx && this.audioCtx.currentTime >= this.playback.until) {
       const generation = useAppStore.getState().profile?.generation
       const action = this.reply.poll(now,generation)
       if (action?.failed) {
@@ -301,7 +301,16 @@ class PerceptionManager {
         useSessionStore.setState({lastInference:'没有收到回答，正在重试一次'})
       }
     }
-    const block = this.uplink.next(now,socket.bufferedAmount)
+    let block = this.uplink.next(now,socket.bufferedAmount)
+    const quiet = !this.extra && !this.voiced && !this.boundary.speaking
+    if (!block && !this.uplink.queued && quiet && this.audioCtx?.state === 'running' &&
+        socket.bufferedAmount < 12000 && this.playback.needsAudio(this.audioCtx.currentTime,this.uplink.inflight)) {
+      // Continue only a turn the model already started. If its last packet
+      // crosses this one, the engine holds the listen state after the end.
+      const silence = this.compressed ? {silence:true} : {pcm:btoa('\x00'.repeat(32000))}
+      block = {speech:false,final:false,ready:true,deadline:0,text:'',
+        audio:{op:'push',...silence,user_speaking:true}}
+    }
     if (!block) return
     const constrained = this.uplink.constrained(now,socket.bufferedAmount)
     const due = now - this.lastImageAt >= Math.max(s.intervalMs - 90, constrained ? 2300 : 0)
@@ -313,7 +322,7 @@ class PerceptionManager {
         picture = {source:'screen',url:block.screenAtEnd}
       } else if (!block.screenTrack) picture = this.picture(true,false,true)
     }
-    else if (due || block.final || (block.speech && !constrained)) picture = this.picture(true,constrained)
+    else if (block.final || (block.speech && !constrained) || (!this.playback.active && due)) picture = this.picture(true,constrained)
     const facts = block.generation === useAppStore.getState().profile?.generation ? block.facts || [] : []
     const visual = visualTurn(block.text,block.transcript || '',picture?.source)
     const text = visual?.text ?? withFacts(block.text,facts,block.transcript)
@@ -400,6 +409,9 @@ class PerceptionManager {
       if (this.filled < 16000 && !release && !this.extra) continue
       this.samples.fill(0, this.filled)
       this.filled = 0
+      // While speaking, only send actual speech/turn boundaries through the
+      // microphone path. Quiet continuations are paced by drain() above.
+      if (this.playback.active && !this.voiced && !release && !this.extra) continue
       const silent = this.compressed && !this.voiced && this.samples.every(x=>Math.abs(x)<40)
       const audio = silent ? {silence:true} : {[this.compressed ? 'adpcm' : 'pcm']:
         btoa(String.fromCharCode(...(this.compressed ? encodeIma(this.samples) : new Uint8Array(this.samples.buffer))))}
@@ -762,7 +774,8 @@ class PerceptionManager {
     this.compressed = false
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({op:'cancel'}))
     socket?.close()
-    this.filled = this.playAt = this.styleRevision = 0
+    this.filled = this.styleRevision = 0
+    this.playback = new SpeechPlayout()
     this.awaitingProfiles = []
     this.lastConfirmed = -1
     if (socket) useSessionStore.setState({lastInference:''})
